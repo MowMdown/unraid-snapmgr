@@ -295,13 +295,13 @@ func parseSubvolumeLine(line string) (Subvolume, error) {
 		case "parent":
 			v, _ := next()
 			sv.ParentID, _ = strconv.Atoi(v)
-		case "puuid":
+		case "puuid", "parent_uuid": // older / newer btrfs-progs
 			v, _ := next()
 			sv.ParentUUID = v
 		case "uuid":
 			v, _ := next()
 			sv.UUID = v
-		case "ruuid":
+		case "ruuid", "received_uuid":
 			_, _ = next()
 		case "path":
 			sv.Path = strings.Join(fields[i:], " ")

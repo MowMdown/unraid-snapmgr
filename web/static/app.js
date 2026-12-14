@@ -56,7 +56,7 @@ function showError(container, err) {
 const state = {
   fsType: "btrfs",
   btrfs: { filesystems: [], selected: null },
-  zfs: { pools: [], selected: null, datasets: [], selectedDataset: null },
+  zfs: { pools: [], selected: null, datasets: [], snaps: new Map() },
 };
 
 const sidebar = document.getElementById("fs-list");
@@ -175,6 +175,56 @@ async function selectBtrfsFilesystem(fs) {
   }
 }
 
+// buildBtrfsTree nests subvolumes by their path from the top level, as
+// they are on disk. Folders between subvolumes get their own rows.
+function buildBtrfsTree(subs) {
+  const root = { name: "", path: "", children: [], sv: null };
+  const nodes = new Map([["", root]]);
+  const nodeFor = (path) => {
+    if (nodes.has(path)) return nodes.get(path);
+    const parts = path.split("/");
+    const parent = nodeFor(parts.slice(0, -1).join("/"));
+    const n = { name: parts[parts.length - 1], path, children: [], sv: null };
+    parent.children.push(n);
+    nodes.set(path, n);
+    return n;
+  };
+  for (const sv of subs) nodeFor(sv.path).sv = sv;
+  // Snapshots newest first, everything else A-Z.
+  const sortTree = (n) => {
+    n.children.sort((a, b) => (a.sv?.isSnapshot && b.sv?.isSnapshot ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name)));
+    n.children.forEach(sortTree);
+  };
+  sortTree(root);
+  return root;
+}
+
+// treeState remembers which tree rows are open, per view, for this page load.
+const treeOpen = new Map();
+function treeState(view) {
+  if (!treeOpen.has(view)) treeOpen.set(view, new Map());
+  const m = treeOpen.get(view);
+  return {
+    get: (key, def) => (m.has(key) ? m.get(key) : def),
+    flip: (key, def) => m.set(key, !(m.has(key) ? m.get(key) : def)),
+  };
+}
+
+// treeRow is one row of a tree table: indented name with an open/close
+// caret, then extra cells, then actions.
+function treeRow({ depth, name, title, expandable, isOpen, onToggle, muted, cells, actions }) {
+  const caret = expandable
+    ? el("button", { class: "tree-caret", onclick: onToggle, "aria-label": isOpen ? "Collapse" : "Expand" }, isOpen ? "\u25be" : "\u25b8")
+    : el("span", { class: "tree-caret" }, "");
+  const nameEl = el("span", { class: "tree-name" + (muted ? " muted" : ""), title: title || "" }, name);
+  if (expandable) { nameEl.style.cursor = "pointer"; nameEl.onclick = onToggle; }
+  return el("tr", {}, [
+    el("td", { class: "path" }, el("div", { class: "tree-cell", style: `padding-left:${depth * 18}px` }, [caret, nameEl])),
+    ...(cells || []).map((c) => el("td", {}, c)),
+    el("td", {}, actions || ""),
+  ]);
+}
+
 function renderBtrfsSubvolumes(fs, subs) {
   content.innerHTML = "";
   const toolbar = el("div", { class: "toolbar" }, [
@@ -198,56 +248,68 @@ function renderBtrfsSubvolumes(fs, subs) {
     return;
   }
 
-  const table = el("table", {}, [
-    el("thead", {}, el("tr", {}, [
-      el("th", {}, "Path"), el("th", {}, "ID"), el("th", {}, "Type"), el("th", {}, ""),
-    ])),
-  ]);
+  const reload = () => selectBtrfsFilesystem(fs);
+  const tree = buildBtrfsTree(subs);
   const tbody = el("tbody");
+  const open = treeState("btrfs:" + fs.mountpoint);
 
-  for (const sv of subs.sort((a, b) => a.path.localeCompare(b.path))) {
-    const effectiveAbsPath = sv.absPath;
+  const svActions = (sv) => el("div", { class: "row-actions" }, [
+    sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small primary", onclick: () => quickBtrfsSnapshot(fs, sv) }, "Snapshot"),
+    el("button", { class: "btn small", onclick: () => openPropertiesDialog({ kind: "btrfs", target: sv.absPath, label: "/" + sv.path }) }, "Properties"),
+    sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small", onclick: async () => {
+      if (!confirm(`Set /${sv.path} (id ${sv.id}) as the default subvolume for ${fs.mountpoint}?`)) return;
+      try {
+        await api("/api/btrfs/set-default", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, id: sv.id }) });
+        reload();
+      } catch (err) { showError(content, err); }
+    } }, "Set default"),
+    el("button", { class: "btn small", onclick: () => openRenameDialog({
+      kind: "btrfs", label: "New path (from top level)", oldValue: sv.path,
+      onConfirm: async (newRelPath) => {
+        await api("/api/btrfs/rename", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, oldRelPath: sv.path, newRelPath }) });
+        reload();
+      },
+    }) }, "Rename"),
+    el("button", { class: "btn small danger", onclick: async () => {
+      if (!confirm(`Delete ${sv.isSnapshot ? "snapshot" : "subvolume"} /${sv.path}? This cannot be undone.`)) return;
+      try {
+        await api("/api/btrfs/subvolumes", { method: "DELETE", body: JSON.stringify({ absPath: sv.absPath }) });
+        reload();
+      } catch (err) { showError(content, err); }
+    } }, "Delete"),
+  ]);
 
-    tbody.appendChild(el("tr", {}, [
-      el("td", { class: "path", title: sv.visiblePath || "Not on any Unraid mount" }, "/" + sv.path),
-                         el("td", {}, String(sv.id)),
-                         el("td", {}, sv.isSnapshot
-                         ? el("span", { class: "badge snapshot" }, "snapshot")
-                         : el("span", { class: "badge" }, "subvolume")),
-                         el("td", {}, el("div", { class: "row-actions" }, [
-                           sv.path === ".snapshots" || sv.path.startsWith(".snapshots/") ? null : el("button", {
-                             class: "btn small primary",
-                             onclick: () => quickBtrfsSnapshot(fs, sv)
-                           }, "Snapshot"),
-                           el("button", { class: "btn small", onclick: () => openPropertiesDialog({
-                             kind: "btrfs", target: effectiveAbsPath, label: "/" + sv.path,
-                           }) }, "Properties"),
-                           el("button", { class: "btn small", onclick: async () => {
-                             if (!confirm(`Set /${sv.path} (id ${sv.id}) as the default subvolume for ${fs.mountpoint}?`)) return;
-                             try {
-                               await api("/api/btrfs/set-default", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, id: sv.id }) });
-                               selectBtrfsFilesystem(fs);
-                             } catch (err) { showError(content, err); }
-                           } }, "Set default"),
-                           el("button", { class: "btn small", onclick: () => openRenameDialog({
-                             kind: "btrfs", label: "New path (from top level)", oldValue: sv.path,
-                             onConfirm: async (newRelPath) => {
-                               await api("/api/btrfs/rename", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, oldRelPath: sv.path, newRelPath }) });
-                               selectBtrfsFilesystem(fs);
-                             },
-                           }) }, "Rename"),
-                           el("button", { class: "btn small danger", onclick: async () => {
-                             if (!confirm(`Delete subvolume /${sv.path}? This cannot be undone.`)) return;
-                             try {
-                               await api("/api/btrfs/subvolumes", { method: "DELETE", body: JSON.stringify({ absPath: effectiveAbsPath }) });
-                               selectBtrfsFilesystem(fs);
-                             } catch (err) { showError(content, err); }
-                           } }, "Delete"),
-                         ])),
-    ]));
-  }
-  table.appendChild(tbody);
-  content.appendChild(table);
+  // Count snapshots below a node, shown on collapsed rows.
+  const countSnaps = (n) => n.children.reduce((c, k) => c + (k.sv?.isSnapshot ? 1 : 0) + countSnaps(k), 0);
+  const walk = (node, depth) => {
+    for (const child of node.children) {
+      const sv = child.sv;
+      const expandable = child.children.length > 0;
+      const key = "n:" + child.path;
+      // .snapshots starts closed; everything else open.
+      const defOpen = child.path !== ".snapshots";
+      const isOpen = open.get(key, defOpen);
+      const n = expandable && !isOpen ? countSnaps(child) : 0;
+      const badge = !sv ? el("span", { class: "badge ro" }, "folder")
+        : sv.isSnapshot ? el("span", { class: "badge snapshot" }, "snapshot")
+        : el("span", { class: "badge" }, "subvolume");
+      tbody.appendChild(treeRow({
+        depth, name: child.name + (sv ? "" : "/") + (n ? `  (${n} snapshot${n === 1 ? "" : "s"})` : ""),
+        title: sv ? (sv.visiblePath || "/" + sv.path) : "/" + child.path,
+        expandable, isOpen, onToggle: () => { open.flip(key, defOpen); reload(); },
+        muted: !sv,
+        cells: [sv ? String(sv.id) : "", badge],
+        actions: sv ? svActions(sv) : null,
+      }));
+      if (expandable && isOpen) walk(child, depth + 1);
+    }
+  };
+  walk(tree, 0);
+
+  content.appendChild(el("table", { class: "tree" }, [
+    el("thead", {}, el("tr", {}, [el("th", {}, "Name"), el("th", {}, "ID"), el("th", {}, "Type"), el("th", {}, "")])),
+    tbody,
+  ]));
 }
 
 function openBtrfsCreateSubvolumeDialog(fs) {
@@ -300,7 +362,7 @@ async function quickBtrfsSnapshot(fs, sv) {
 
 async function selectZfsPool(pool) {
   state.zfs.selected = pool;
-  state.zfs.selectedDataset = null;
+  state.zfs.snaps.clear();
   renderZfsSidebar();
   content.innerHTML = `<div class="empty-state">Loading datasets&hellip;</div>`;
   try {
@@ -331,49 +393,103 @@ function renderZfsDatasets(pool) {
     return;
   }
 
-  const table = el("table", {}, [
-    el("thead", {}, el("tr", {}, [
-      el("th", {}, "Dataset"), el("th", {}, "Used"), el("th", {}, "Referenced"), el("th", {}, "Mountpoint"), el("th", {}, ""),
-    ])),
-  ]);
+  const reload = () => renderZfsDatasets(pool);
+  const open = treeState("zfs:" + pool.name);
   const tbody = el("tbody");
-  for (const ds of state.zfs.datasets) {
-    tbody.appendChild(el("tr", {}, [
-      el("td", { class: "path" }, ds.name),
-                         el("td", {}, formatBytes(ds.used)),
-                         el("td", {}, formatBytes(ds.refer)),
-                         el("td", { class: "path" }, ds.mountpoint),
-                         el("td", {}, el("div", { class: "row-actions" }, [
-                           el("button", { class: "btn small", onclick: () => selectZfsDataset(ds) }, "View snapshots"),
-                                         el("button", { class: "btn small", onclick: () => openZfsSnapshotDialog(ds) }, "Snapshot"),
-                                         el("button", { class: "btn small", onclick: () => openConvertDialog({
-                                           what: "dataset", root: ds.mountpoint, nested: false,
-                                           list: () => api(`/api/zfs/folders?dataset=${encodeURIComponent(ds.name)}`),
-                                           convert: (rel) => api("/api/zfs/convert", { method: "POST", body: JSON.stringify({ dataset: ds.name, folder: rel }) }),
-                                           done: () => selectZfsPool(pool),
-                                         }) }, "Convert folder"),
-                                         el("button", { class: "btn small", onclick: () => openPropertiesDialog({
-                                           kind: "zfs", target: ds.name, label: ds.name,
-                                         }) }, "Properties"),
-                                         el("button", { class: "btn small", onclick: () => openRenameDialog({
-                                           kind: "zfs-dataset", label: ds.name, oldValue: ds.name,
-                                           onConfirm: async (newName) => {
-                                             await api("/api/zfs/datasets/rename", { method: "POST", body: JSON.stringify({ oldName: ds.name, newName }) });
-                                             selectZfsPool(pool);
-                                           },
-                                         }) }, "Rename"),
-                                         el("button", { class: "btn small danger", onclick: async () => {
-                                           if (!confirm(`Destroy dataset ${ds.name}? This fails if it has child datasets or snapshots, but succeeds immediately otherwise -- this cannot be undone.`)) return;
-                                           try {
-                                             await api("/api/zfs/datasets", { method: "DELETE", body: JSON.stringify({ name: ds.name }) });
-                                             selectZfsPool(pool);
-                                           } catch (err) { showError(content, err); }
-                                         } }, "Delete"),
-                         ])),
-    ]));
-  }
-  table.appendChild(tbody);
-  content.appendChild(table);
+  const datasets = [...state.zfs.datasets].sort((a, b) => a.name.localeCompare(b.name));
+  const childrenOf = (name) => datasets.filter((d) => d.name.startsWith(name + "/") && !d.name.slice(name.length + 1).includes("/"));
+
+  const dsActions = (ds) => el("div", { class: "row-actions" }, [
+    el("button", { class: "btn small primary", onclick: () => openZfsSnapshotDialog(ds) }, "Snapshot"),
+    el("button", { class: "btn small", onclick: () => openConvertDialog({
+      what: "dataset", root: ds.mountpoint, nested: false,
+      list: () => api(`/api/zfs/folders?dataset=${encodeURIComponent(ds.name)}`),
+      convert: (rel) => api("/api/zfs/convert", { method: "POST", body: JSON.stringify({ dataset: ds.name, folder: rel }) }),
+      done: () => selectZfsPool(pool),
+    }) }, "Convert folder"),
+    el("button", { class: "btn small", onclick: () => openPropertiesDialog({ kind: "zfs", target: ds.name, label: ds.name }) }, "Properties"),
+    el("button", { class: "btn small", onclick: () => openRenameDialog({
+      kind: "zfs-dataset", label: ds.name, oldValue: ds.name,
+      onConfirm: async (newName) => {
+        await api("/api/zfs/datasets/rename", { method: "POST", body: JSON.stringify({ oldName: ds.name, newName }) });
+        selectZfsPool(pool);
+      },
+    }) }, "Rename"),
+    el("button", { class: "btn small danger", onclick: async () => {
+      if (!confirm(`Destroy dataset ${ds.name}? This fails if it has child datasets or snapshots, but succeeds immediately otherwise -- this cannot be undone.`)) return;
+      try {
+        await api("/api/zfs/datasets", { method: "DELETE", body: JSON.stringify({ name: ds.name }) });
+        selectZfsPool(pool);
+      } catch (err) { showError(content, err); }
+    } }, "Delete"),
+  ]);
+
+  const snapActions = (ds, sn) => el("div", { class: "row-actions" }, [
+    el("button", { class: "btn small", onclick: () => openRenameDialog({
+      kind: "zfs-snapshot", label: sn.name, oldValue: sn.snap,
+      onConfirm: async (newSnapName) => {
+        await api("/api/zfs/snapshots/rename", { method: "POST", body: JSON.stringify({ oldName: sn.name, newName: `${sn.dataset}@${newSnapName}` }) });
+        state.zfs.snaps.delete(ds.name);
+        reload();
+      },
+    }) }, "Rename"),
+    el("button", { class: "btn small danger", onclick: async () => {
+      if (!confirm(`Destroy snapshot ${sn.name}? This cannot be undone.`)) return;
+      try {
+        await api("/api/zfs/snapshots", { method: "DELETE", body: JSON.stringify({ name: sn.name }) });
+        state.zfs.snaps.delete(ds.name);
+        reload();
+      } catch (err) { showError(content, err); }
+    } }, "Delete"),
+  ]);
+
+  // Snapshots load when their group is first opened.
+  const snapGroup = (ds, depth) => {
+    const key = "s:" + ds.name;
+    const isOpen = open.get(key, false);
+    const snaps = state.zfs.snaps.get(ds.name);
+    const label = snaps ? `${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}` : "snapshots";
+    tbody.appendChild(treeRow({ depth, name: label, muted: true, expandable: true, isOpen,
+      onToggle: async () => {
+        open.flip(key, false);
+        if (!state.zfs.snaps.has(ds.name)) {
+          try {
+            const list = await api(`/api/zfs/snapshots?dataset=${encodeURIComponent(ds.name)}`);
+            state.zfs.snaps.set(ds.name, (list || []).sort((a, b) => b.creation - a.creation));
+          } catch (err) { showError(content, err); return; }
+        }
+        reload();
+      },
+      cells: ["", "", ""] }));
+    if (isOpen && snaps) {
+      if (!snaps.length) tbody.appendChild(treeRow({ depth: depth + 1, name: "none yet", muted: true, cells: ["", "", ""] }));
+      for (const sn of snaps) {
+        tbody.appendChild(treeRow({ depth: depth + 1, name: "@" + sn.snap, title: sn.name,
+          cells: [formatBytes(sn.used), formatBytes(sn.refer), formatDate(sn.creation)], actions: snapActions(ds, sn) }));
+      }
+    }
+  };
+
+  const walk = (ds, depth) => {
+    const key = "n:" + ds.name;
+    const isOpen = open.get(key, true);
+    tbody.appendChild(treeRow({
+      depth, name: depth === 0 ? ds.name : ds.name.split("/").pop(), title: ds.mountpoint,
+      expandable: true, isOpen, onToggle: () => { open.flip(key, true); reload(); },
+      cells: [formatBytes(ds.used), formatBytes(ds.refer), el("span", { class: "path" }, ds.mountpoint)],
+      actions: dsActions(ds),
+    }));
+    if (!isOpen) return;
+    for (const child of childrenOf(ds.name)) walk(child, depth + 1);
+    snapGroup(ds, depth + 1);
+  };
+  const top = datasets.filter((d) => !d.name.includes("/") || !datasets.some((p) => d.name.startsWith(p.name + "/")));
+  for (const ds of top) walk(ds, 0);
+
+  content.appendChild(el("table", { class: "tree" }, [
+    el("thead", {}, el("tr", {}, ["Dataset", "Used", "Referenced", "Mountpoint / created", ""].map((h) => el("th", {}, h)))),
+    tbody,
+  ]));
 }
 
 function openZfsCreateDatasetDialog(pool) {
@@ -419,67 +535,6 @@ function openZfsCreateDatasetDialog(pool) {
   dlg.querySelector("[data-close]").onclick = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };
 }
 
-async function selectZfsDataset(ds) {
-  state.zfs.selectedDataset = ds;
-  content.innerHTML = `<div class="empty-state">Loading snapshots&hellip;</div>`;
-  try {
-    const snaps = await api(`/api/zfs/snapshots?dataset=${encodeURIComponent(ds.name)}`);
-    renderZfsSnapshots(ds, snaps || []);
-  } catch (err) {
-    content.innerHTML = "";
-    showError(content, err);
-  }
-}
-
-function renderZfsSnapshots(ds, snaps) {
-  content.innerHTML = "";
-  const toolbar = el("div", { class: "toolbar" }, [
-    el("button", { class: "btn small", onclick: () => renderZfsDatasets(state.zfs.selected) }, "\u2190 Datasets"),
-                     el("h1", {}, ds.name),
-                     el("div", { class: "spacer" }),
-                     el("button", { class: "btn primary", onclick: () => openZfsSnapshotDialog(ds) }, "+ New snapshot"),
-  ]);
-  content.appendChild(toolbar);
-
-  if (!snaps.length) {
-    content.appendChild(el("div", { class: "empty-state" }, "No snapshots yet for this dataset."));
-    return;
-  }
-
-  const table = el("table", {}, [
-    el("thead", {}, el("tr", {}, [
-      el("th", {}, "Snapshot"), el("th", {}, "Used"), el("th", {}, "Referenced"), el("th", {}, "Created"), el("th", {}, ""),
-    ])),
-  ]);
-  const tbody = el("tbody");
-  for (const s of snaps.sort((a, b) => b.creation - a.creation)) {
-    tbody.appendChild(el("tr", {}, [
-      el("td", { class: "path" }, "@" + s.snap),
-                         el("td", {}, formatBytes(s.used)),
-                         el("td", {}, formatBytes(s.refer)),
-                         el("td", {}, formatDate(s.creation)),
-                         el("td", {}, el("div", { class: "row-actions" }, [
-                           el("button", { class: "btn small", onclick: () => openRenameDialog({
-                             kind: "zfs-snapshot", label: s.name, oldValue: s.snap,
-                             onConfirm: async (newSnapName) => {
-                               await api("/api/zfs/snapshots/rename", { method: "POST", body: JSON.stringify({ oldName: s.name, newName: `${s.dataset}@${newSnapName}` }) });
-                               selectZfsDataset(ds);
-                             },
-                           }) }, "Rename"),
-                           el("button", { class: "btn small danger", onclick: async () => {
-                             if (!confirm(`Destroy snapshot ${s.name}? This cannot be undone.`)) return;
-                             try {
-                               await api("/api/zfs/snapshots", { method: "DELETE", body: JSON.stringify({ name: s.name }) });
-                               selectZfsDataset(ds);
-                             } catch (err) { showError(content, err); }
-                           } }, "Delete"),
-                         ])),
-    ]));
-  }
-  table.appendChild(tbody);
-  content.appendChild(table);
-}
-
 function openZfsSnapshotDialog(preselectedDataset) {
   const dlg = document.getElementById("dlg-snapshot");
   const body = document.getElementById("dlg-snapshot-body");
@@ -512,9 +567,9 @@ function openZfsSnapshotDialog(preselectedDataset) {
       });
       dlg.close();
       form.removeEventListener("submit", onSubmit);
-      const ds = state.zfs.datasets.find((d) => d.name === dsSelect.value);
-      if (state.zfs.selectedDataset) selectZfsDataset(state.zfs.selectedDataset);
-      else renderZfsDatasets(state.zfs.selected);
+      // Forget cached snapshot lists (a recursive snapshot touches children too).
+      state.zfs.snaps.clear();
+      renderZfsDatasets(state.zfs.selected);
     } catch (err) {
       showError(body, err);
     }

@@ -493,3 +493,14 @@ h2.section { font-size: 13px; margin: 22px 0 6px; color: var(--text-muted); }
 .settings-section textarea { min-height: 54px; resize: vertical; }
 .settings-section td { vertical-align: top; }
 .key-box { word-break: break-all; }
+
+/* ---- tree tables ---- */
+
+.tree-cell { display: flex; align-items: center; gap: 4px; }
+.tree-caret {
+  width: 18px; height: 18px; flex: none;
+  background: none; border: none; padding: 0;
+  color: var(--text-muted); cursor: pointer; font-size: 12px; line-height: 18px;
+}
+.tree-caret:hover { color: var(--text); }
+.tree-name.muted { color: var(--text-dim); }

@@ -25,3 +25,17 @@ func TestVisiblePath(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSubvolumeLine(t *testing.T) {
+	for _, line := range []string{
+		// btrfs-progs 7.x
+		"ID 260 gen 30957 parent 259 top level 259 parent_uuid 0fe642b1-aa2f-fe47-88f6-e0de00dda114 uuid 2e4e808a-2d76-3046-a547-471237da84f8 path .snapshots/test/2026-12-14_12-42-35",
+		// older
+		"ID 260 gen 30957 parent 259 top level 259 puuid 0fe642b1-aa2f-fe47-88f6-e0de00dda114 uuid 2e4e808a-2d76-3046-a547-471237da84f8 path .snapshots/test/2026-12-14_12-42-35",
+	} {
+		sv, err := parseSubvolumeLine(line)
+		if err != nil || sv.ParentUUID != "0fe642b1-aa2f-fe47-88f6-e0de00dda114" || sv.Path != ".snapshots/test/2026-12-14_12-42-35" || sv.ID != 260 {
+			t.Errorf("parse %q = %+v, %v", line, sv, err)
+		}
+	}
+}
