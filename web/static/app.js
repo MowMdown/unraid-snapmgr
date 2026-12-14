@@ -477,20 +477,29 @@ function buildBtrfsTree(subs) {
     n.children.forEach(sortTree);
   };
   sortTree(root);
-  // Below the top level, a folder whose only content is one more folder
-  // is shown as one row: recon/ + test/ -> recon/test/.
-  const squash = (n, top) => {
-    if (!top) {
-      while (!n.sv && n.children.length === 1 && !n.children[0].sv) {
-        const only = n.children[0];
-        n.name += "/" + only.name;
-        n.path = only.path;
-        n.children = only.children;
+  // Below the top level, folders are listed by their path, not nested:
+  // every folder that holds a snapshot or subvolume is one row
+  // (recon/test/, recon/test2/), folders holding only folders get none.
+  const flatten = (n) => {
+    const out = [];
+    const visit = (f, prefix) => {
+      for (const k of f.children) {
+        if (k.sv) {
+          continue;
+        }
+        const name = prefix + k.name;
+        if (k.children.some((c) => c.sv)) {
+          out.push({ ...k, name, children: k.children.filter((c) => c.sv) });
+        }
+        visit(k, name + "/");
       }
-    }
-    n.children.forEach((k) => squash(k, false));
+    };
+    visit(n, "");
+    n.children = [...n.children.filter((c) => c.sv), ...out.sort((a, b) => a.name.localeCompare(b.name))];
+    n.children.filter((c) => c.sv).forEach(flatten);
+    out.forEach(flatten);
   };
-  root.children.forEach((k) => squash(k, true));
+  root.children.forEach(flatten);
   return root;
 }
 
