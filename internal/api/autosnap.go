@@ -456,6 +456,9 @@ type restoreRequest struct {
 	Name    string `json:"name"` // the backup's name at the buddy (when going somewhere new)
 }
 
+// anyDatasetRe also allows a pool's top dataset (cache).
+var anyDatasetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9][A-Za-z0-9_.:-]*)*$`)
+
 var datasetNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9][A-Za-z0-9_.:-]*)+$`)
 
 // handleRestore copies a snapshot back from a buddy, as `snapmgr autosnap
@@ -530,4 +533,65 @@ func handleRestore(w http.ResponseWriter, r *http.Request) {
 		name = filepath.Join(req.Mount, ".snapshots", req.Path, autosnap.RestoreName(req.Snap))
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "to": name})
+}
+
+type localRestoreRequest struct {
+	Kind     string `json:"kind"`
+	Mount    string `json:"mount"`    // btrfs
+	SnapPath string `json:"snapPath"` // btrfs: .snapshots/<path>/<snap>, from the top level
+	Snapshot string `json:"snapshot"` // zfs: dataset@snap
+}
+
+// handleLocalRestore makes a writable copy of a local snapshot next to its
+// source: btrfs <path>_restore_<stamp> (a snapshot), zfs
+// <dataset>_restore_<stamp> (a clone). Nothing existing is changed.
+func handleLocalRestore(w http.ResponseWriter, r *http.Request) {
+	var req localRestoreRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	switch req.Kind {
+	case "zfs":
+		ds, snap, ok := strings.Cut(req.Snapshot, "@")
+		if !ok || !anyDatasetRe.MatchString(ds) || snap == "" || strings.ContainsAny(snap, "/@ ") {
+			writeError(w, http.StatusBadRequest, errors.New("bad snapshot name"))
+			return
+		}
+		dest := ds + "_" + autosnap.RestoreName(snap)
+		if !strings.Contains(ds, "/") {
+			dest = ds + "/" + dest // a pool's top dataset: the copy goes inside it
+		}
+		if err := zfs.Clone(req.Snapshot, dest); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"to": dest})
+	case "btrfs":
+		p := strings.Trim(req.SnapPath, "/")
+		parts := strings.Split(p, "/")
+		if filepath.Clean(p) != p || len(parts) < 3 || parts[0] != btrfs.SnapshotDir || strings.Contains(p, "..") {
+			writeError(w, http.StatusBadRequest, errors.New("only snapshots in .snapshots can be restored here"))
+			return
+		}
+		top, err := btrfs.TopPath(req.Mount)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		snap := parts[len(parts)-1]
+		src := strings.Join(parts[1:len(parts)-1], "/")
+		dest := filepath.Join(top, src+"_"+autosnap.RestoreName(snap))
+		if _, err := os.Stat(dest); err == nil {
+			writeError(w, http.StatusConflict, fmt.Errorf("%s already exists", src+"_"+autosnap.RestoreName(snap)))
+			return
+		}
+		if err := btrfs.CreateSnapshot(filepath.Join(top, p), dest, false); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"to": filepath.Join(req.Mount, src+"_"+autosnap.RestoreName(snap))})
+	default:
+		writeError(w, http.StatusBadRequest, errors.New("bad kind"))
+	}
 }

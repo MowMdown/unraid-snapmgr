@@ -493,3 +493,9 @@ func Mountpoint(dataset string) (string, error) {
 	}
 	return v[0], nil
 }
+
+// Clone makes dest, a writable copy of snapshot (dataset@snap), mounted.
+func Clone(snapshot, dest string) error {
+	_, err := run("zfs", "clone", snapshot, dest)
+	return err
+}

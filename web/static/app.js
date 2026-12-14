@@ -574,6 +574,14 @@ function renderBtrfsSubvolumes(fs, subs) {
   const svActions = (sv) => el("div", { class: "row-actions" }, [
     sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small primary", onclick: () => quickBtrfsSnapshot(fs, sv) }, "Snapshot"),
     sendButtonBtrfs(fs, sv),
+    sv.isSnapshot && sv.path.startsWith(".snapshots/") && sv.path.split("/").length >= 3
+      ? el("button", { class: "btn small", title: "Make a writable copy next to the original (nothing is replaced)", onclick: async () => {
+        try {
+          const r = await api("/api/restore-local", { method: "POST", body: JSON.stringify({ kind: "btrfs", mount: fs.mountpoint, snapPath: sv.path }) });
+          note(`Restored to ${r.to} (writable).`, 8);
+          reload();
+        } catch (err) { showError(content, err); }
+      } }, "Restore") : null,
     el("button", { class: "btn small", onclick: () => openPropertiesDialog({ kind: "btrfs", target: sv.absPath, label: "/" + sv.path }) }, "Properties"),
     sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small", onclick: async () => {
       try {
@@ -751,6 +759,13 @@ function renderZfsDatasets(pool) {
   ]);
 
   const snapActions = (ds, sn) => el("div", { class: "row-actions" }, [
+    el("button", { class: "btn small", title: "Make a writable copy next to the dataset (a zfs clone; nothing is replaced)", onclick: async () => {
+      try {
+        const r = await api("/api/restore-local", { method: "POST", body: JSON.stringify({ kind: "zfs", snapshot: sn.name }) });
+        note(`Restored to ${r.to} (writable clone). While it exists, ${sn.snap} can't be pruned.`, 10);
+        selectZfsPool(pool);
+      } catch (err) { showError(content, err); }
+    } }, "Restore"),
     el("button", { class: "btn small", disabled: SNAP_RE.test(sn.snap) ? null : "",
       title: SNAP_RE.test(sn.snap) ? "" : "Only autosnap_ and manual_ snapshots can be sent (rename it first)",
       onclick: () => openSendDialog({ kind: "zfs", dataset: ds.name, snap: sn.snap, label: ds.name }) }, "Send to\u2026"),
