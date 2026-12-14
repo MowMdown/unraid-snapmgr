@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14t">
-<!ENTITY md5       "20faf023879593038165e4317a9bee0d">
+<!ENTITY version   "2026.12.14">
+<!ENTITY md5       "7b0a63db46bb5abc0e749eee8e6f8561">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,9 +13,69 @@
 
 <CHANGES>
 ###&version;
+- Unraid page: really hide the snapmgr header (CSS rule lost to header.topbar)
+- Release 2026.12.14t
 - Unraid page: no snapmgr header, no Open in a new tab link
 - New installs: default cfg without SERVICE
 - Web UI always runs with the array (no Enable setting)
+- Release 2026.12.14s
+- Web UI behind the Unraid login
+- Release 2026.12.14r
+- Btrfs tab: no trailing / on folder names
+- Btrfs tab: list folders holding snapshots by path (recon/test/, recon/test2/)
+- Btrfs tab: folders holding only one folder show as one row (recon/test/)
+- Release 2026.12.14q
+- ZFS tab: every dataset its own top-level row, snapshots right inside
+- Log: take -&gt; snap
+- Log: full snapshot names, one per line
+- Log: easier to read, with transfer progress
+- Log: a block per run and a section per subvolume/dataset
+- Restore on local snapshots: a writable copy next to the original
+- Release 2026.12.14p
+- Own confirm window, only for destructive actions
+- Restore when the original is gone: pick where the copy goes
+- Trees start collapsed and remember what's open (in the browser)
+- Buddies tab: one row per backup (recon/test), no folder levels
+- Release 2026.12.14o
+- Restore from a buddy
+- Release 2026.12.14n
+- btrfs: ask for received UUIDs (-R) so received copies are recognized
+- Send one snapshot by hand; Run now per job
+- Release 2026.12.14m
+- Buddies tab: delete snapshots or whole backups at a buddy
+- Replication: send every kept snapshot, not just the newest
+- Buddies tab: browse what each buddy stores for you
+- Release 2026.12.14l
+- Replication: send every snapshot from the newest run
+- Schedules: clearer keep summary (4×15min ... 3mo)
+- Release 2026.12.14k
+- README: manual_ snapshot names
+- Manual snapshots are named manual_&lt;date&gt;_&lt;time&gt;
+- Release 2026.12.14j
+- Tree: show received subvolumes as snapshots
+- Buddy names keep the source layout; tidier schedule targets
+- Tree: animated +/- box (from ReCON), rows open and close in place
+- Release 2026.12.14i
+- Tree view for btrfs subvolumes and zfs datasets
+- Release 2026.12.14h
+- Convert: keep the original as .snapmgr-old for the user to delete
+- Release 2026.12.14g
+- Convert: only treat inode 256 as a subvolume on btrfs
+- Release 2026.12.14f
+- Buddies: storage type and location per buddy
+- Release 2026.12.14e
+- Build 2026.12.14e
+- Backup buddies: send to and receive from other snapmgr servers
+- Scheduled snapshots with retention and replication (autosnap)
+- build.sh: escape changelog for XML and validate the plg
+- build.sh: escape changelog for XML and validate the plg
+- Property editor: dropdown-only for fixed value sets
+- btrfs snapshots go to .snapshots/&lt;path&gt;/&lt;timestamp&gt; at the root
+- Convert a folder into a btrfs subvolume or zfs dataset
+- Read and edit all btrfs/zfs properties, add pool properties
+- Crop icon to content and shrink to 256px
+- Fix btrfs paths, rework plugin page, drop token, release to GitHub
+- Import existing snapmgr source
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
