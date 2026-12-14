@@ -44,14 +44,15 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o snapmgr .
 ## Run
 
 ```bash
-./snapmgr -addr :7890
+./snapmgr                # 127.0.0.1:7890 only
+./snapmgr -addr :7890    # the LAN too
 ```
 
-Then open `http://<host>:7890`.
-
 Must run as root: subvolume and snapshot management is privileged.
-There is **no login**: anyone who can reach the port can create and delete
-snapshots, so keep it on a trusted network.
+snapmgr has **no login of its own**. On Unraid it listens on 127.0.0.1 and
+opens through the Unraid page (behind the Unraid login); `-addr :7890`
+opens it to anyone who can reach the port. Either way it refuses requests
+from other web sites (Host and Origin checks, JSON-only changes).
 
 ## Unraid plugin
 
@@ -61,9 +62,12 @@ Install from **Plugins > Install Plugin** with:
 https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg
 ```
 
-Then go to **Settings > Snapmgr**, set *Enable* to Yes, pick a port and
-hit Apply. *Open Snapmgr* opens the web UI. It starts with the array and
-stops when the array stops.
+Then go to **Utilities > Snapmgr > Settings**, set *Enable web UI* to Yes
+and hit Apply. The UI is under **Utilities > Snapmgr > Snapshots**, behind
+the Unraid login. *LAN access on this port* also opens it at
+`http://<server>:7890` with no login. The web UI starts with the array and
+stops when the array stops; schedules, replication and buddies don't need
+it.
 
 Release a new version: commit, then `./build.sh` (needs `gh` logged in).
 `./build.sh --local` only builds the package.

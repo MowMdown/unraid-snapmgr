@@ -5,3 +5,4 @@ snapmgr
 *.out
 *.env
 .DS_Store
+plugin/ui/

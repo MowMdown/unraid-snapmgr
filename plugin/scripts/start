@@ -5,10 +5,15 @@ prog="/usr/local/emhttp/plugins/snapmgr/snapmgr"
 
 SERVICE="disable"
 PORT="7890"
+LAN="no"
 [ -f "$cfg" ] && source "$cfg"
 
 /usr/local/emhttp/plugins/snapmgr/scripts/stop
 
 [ "$SERVICE" = "enable" ] || exit 0
 
-nohup "$prog" -addr=":${PORT:-7890}" >>/var/log/snapmgr.log 2>&1 &
+# Only Unraid's page (through its login) can reach snapmgr, unless LAN
+# access is on.
+addr="127.0.0.1:${PORT:-7890}"
+[ "$LAN" = "yes" ] && addr=":${PORT:-7890}"
+nohup "$prog" -addr="$addr" >>/var/log/snapmgr.log 2>&1 &

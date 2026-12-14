@@ -1,10 +1,18 @@
 "use strict";
 
+// Inside Unraid (ui.php) calls go through Unraid's login via api.php,
+// with Unraid's csrf token; on the LAN port they go straight to snapmgr.
+const PROXY = document.querySelector('meta[name="snapmgr-proxy"]')?.content;
+const CSRF = document.querySelector('meta[name="snapmgr-csrf"]')?.content || "";
+
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    ...opts,
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-  });
+  const method = (opts.method || "GET").toUpperCase();
+  const res = !PROXY
+    ? await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } })
+    : method === "GET"
+      ? await fetch(PROXY + "?path=" + encodeURIComponent(path), { headers: { "X-Snapmgr-Csrf": CSRF } })
+      : await fetch(PROXY, { method: "POST", headers: { "X-Snapmgr-Csrf": CSRF },
+          body: new URLSearchParams({ csrf_token: CSRF, method, path, body: opts.body || "" }) });
   let body = null;
   const text = await res.text();
   if (text) {

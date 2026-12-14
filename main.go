@@ -36,7 +36,7 @@ func main() {
 			os.Exit(buddy.Serve(api.SettingsFile(), os.Args[3], os.Stdin, os.Stdout, os.Stderr))
 		}
 	}
-	addr := flag.String("addr", ":7890", "address to listen on, e.g. :7890 or 127.0.0.1:7890")
+	addr := flag.String("addr", "127.0.0.1:7890", "address to listen on: 127.0.0.1:7890 (only via Unraid's page) or :7890 (the LAN too)")
 	flag.Parse()
 
 	webRoot, err := fs.Sub(staticFiles, "web/static")
@@ -48,7 +48,7 @@ func main() {
 	mux.Handle("/api/", api.NewMux())
 	mux.Handle("/", http.FileServer(http.FS(webRoot)))
 
-	handler := withLogging(mux)
+	handler := withLogging(guard(mux))
 
 	// Drop any private btrfs top-level mounts on exit, so they never
 	// keep Unraid from unmounting a pool when the array stops.

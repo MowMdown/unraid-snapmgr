@@ -20,6 +20,8 @@ fi
 echo "Building $version..."
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "plugin/$name" .
 echo "$version" > plugin/VERSION
+# The UI as served inside Unraid (ui.php), next to the embedded copy.
+rm -rf plugin/ui && cp -R web/static plugin/ui
 
 pkg="$name-$version.tgz"
 owner=(--owner=0 --group=0)

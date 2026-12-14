@@ -1,0 +1,13 @@
+Menu="snapmgr:1"
+Title="Snapshots"
+Markdown="false"
+---
+<?php
+$running = trim(shell_exec("pidof snapmgr") ?? "") !== "";
+?>
+<?php if (!$running): ?>
+<p class="orange-text">Snapmgr's web UI isn't running. Turn it on under Settings.</p>
+<?php else: ?>
+<div style="text-align:right;margin-bottom:6px"><a href="/plugins/snapmgr/ui.php" target="_blank">Open in a new tab</a></div>
+<iframe src="/plugins/snapmgr/ui.php" title="Snapmgr" style="width:100%;height:calc(100vh - 230px);min-height:500px;border:0"></iframe>
+<?php endif; ?>

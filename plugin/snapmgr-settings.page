@@ -1,14 +1,15 @@
-Menu="snapmgr:1"
+Menu="snapmgr:2"
 Title="Settings"
 ---
 <?php
 $cfg     = parse_plugin_cfg("snapmgr");
 $service = $cfg['SERVICE'] ?? "disable";
 $port    = (isset($cfg['PORT']) && ctype_digit($cfg['PORT'])) ? $cfg['PORT'] : "7890";
+$lan     = $cfg['LAN'] ?? "no";
 $running = trim(shell_exec("pidof snapmgr") ?? "") !== "";
 $version = trim(@file_get_contents("/usr/local/emhttp/plugins/snapmgr/VERSION") ?: "");
 
-// The IP this request came in on: snapmgr listens on all interfaces.
+// The IP this request came in on (for LAN access).
 $ip = $_SERVER['SERVER_ADDR'] ?? "";
 if (strpos($ip, ':') !== false) $ip = "[$ip]";
 ?>
@@ -16,16 +17,24 @@ if (strpos($ip, ':') !== false) $ip = "[$ip]";
 <input type="hidden" name="#file" value="snapmgr/snapmgr.cfg">
 <input type="hidden" name="#command" value="/usr/local/emhttp/plugins/snapmgr/scripts/start">
 
-_(Enable Snapmgr)_:
+_(Enable web UI)_:
 : <select name="SERVICE">
   <?=mk_option($service, "disable", _("No"))?>
   <?=mk_option($service, "enable", _("Yes"))?>
   </select>
 
+> Schedules, replication and buddies keep working with the web UI off.
+
 _(Port)_:
 : <input type="number" name="PORT" min="1024" max="65535" class="narrow" value="<?=htmlspecialchars($port)?>" placeholder="7890">
 
-> Snapmgr has no login: anyone who can reach this port can create and delete snapshots.
+_(LAN access on this port)_:
+: <select name="LAN">
+  <?=mk_option($lan, "no", _("No"))?>
+  <?=mk_option($lan, "yes", _("Yes"))?>
+  </select>
+
+> Off: snapmgr opens only under Utilities › Snapmgr › Snapshots, behind the Unraid login. On: it also opens at http://<?=htmlspecialchars($ip)?>:port with **no login**.
 
 _(Status)_:
 : <?=$running ? "<span class='green-text'>"._("Running")."</span>" : "<span class='orange-text'>"._("Stopped")."</span>"?><?=$version ? " &middot; v".htmlspecialchars($version) : ""?>
@@ -36,7 +45,6 @@ _(Status)_:
 
 <script>
 function openSnapmgr(form) {
-  var url = "http://<?=$ip?>:" + (form.PORT.value || "7890") + "/";
-  window.open(url, "_blank");
+  window.open("/plugins/snapmgr/ui.php", "_blank");
 }
 </script>
