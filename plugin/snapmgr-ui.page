@@ -8,6 +8,5 @@ $running = trim(shell_exec("pidof snapmgr") ?? "") !== "";
 <?php if (!$running): ?>
 <p class="orange-text">Snapmgr's web UI isn't running. It starts with the array; Apply under Settings starts it now.</p>
 <?php else: ?>
-<div style="text-align:right;margin-bottom:6px"><a href="/plugins/snapmgr/ui.php" target="_blank">Open in a new tab</a></div>
-<iframe src="/plugins/snapmgr/ui.php" title="Snapmgr" style="width:100%;height:calc(100vh - 230px);min-height:500px;border:0"></iframe>
+<iframe src="/plugins/snapmgr/ui.php" title="Snapmgr" style="width:100%;height:calc(100vh - 200px);min-height:500px;border:0"></iframe>
 <?php endif; ?>
