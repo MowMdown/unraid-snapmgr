@@ -27,7 +27,6 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/btrfs/show", handleBtrfsShow)
 	mux.HandleFunc("POST /api/btrfs/snapshots", handleBtrfsCreateSnapshot)
 	mux.HandleFunc("POST /api/btrfs/rename", handleBtrfsRename)
-	mux.HandleFunc("POST /api/btrfs/set-default", handleBtrfsSetDefault)
 	mux.HandleFunc("GET /api/btrfs/properties", handleBtrfsGetProperties)
 	mux.HandleFunc("POST /api/btrfs/properties", handleBtrfsSetProperty)
 
@@ -176,28 +175,6 @@ func handleBtrfsCreateSubvolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"absPath": dest})
-}
-
-type btrfsSetDefaultRequest struct {
-	Mount string `json:"mount"`
-	ID    int    `json:"id"`
-}
-
-func handleBtrfsSetDefault(w http.ResponseWriter, r *http.Request) {
-	var req btrfsSetDefaultRequest
-	if err := readJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.Mount == "" {
-		writeError(w, http.StatusBadRequest, errors.New("mount is required"))
-		return
-	}
-	if err := btrfs.SetDefaultSubvolume(req.Mount, req.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "default subvolume updated"})
 }
 
 func handleBtrfsGetProperties(w http.ResponseWriter, r *http.Request) {

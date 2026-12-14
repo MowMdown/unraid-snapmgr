@@ -1,6 +1,6 @@
 Menu="Utilities"
 Type="xmenu"
 Title="Snapmgr"
-Icon="snapmgr.png"
+Icon="camera"
 Tabs="true"
 ---

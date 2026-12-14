@@ -616,12 +616,6 @@ function renderBtrfsSubvolumes(fs, subs) {
         } catch (err) { showError(content, err); }
       } }, "Restore") : null,
     el("button", { class: "btn small", onclick: () => openPropertiesDialog({ kind: "btrfs", target: sv.absPath, label: "/" + sv.path }) }, "Properties"),
-    sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small", onclick: async () => {
-      try {
-        await api("/api/btrfs/set-default", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, id: sv.id }) });
-        reload();
-      } catch (err) { showError(content, err); }
-    } }, "Set default"),
     el("button", { class: "btn small", onclick: () => openRenameDialog({
       kind: "btrfs", label: "New path (from top level)", oldValue: sv.path,
       onConfirm: async (newRelPath) => {

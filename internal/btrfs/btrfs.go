@@ -410,13 +410,6 @@ func CreateSubvolume(absPath string) error {
 	return err
 }
 
-// SetDefaultSubvolume changes which subvolume ID mounts by default when the
-// filesystem is mounted without an explicit subvol/subvolid option.
-func SetDefaultSubvolume(mountpoint string, id int) error {
-	_, err := runBtrfs("subvolume", "set-default", strconv.Itoa(id), mountpoint)
-	return err
-}
-
 // Property is one btrfs property of a path. Type is the btrfs object type
 // it belongs to: "subvol" (ro), "filesystem" (label) or "inode"
 // (compression). The same path can carry properties of several types.

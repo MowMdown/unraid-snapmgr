@@ -18,7 +18,6 @@ CLI tools installed).
   subvolumes (with snapshots flagged), and lets you:
   - create, rename, and delete subvolumes and snapshots
   - view and edit subvolume properties (`ro`, `compression`, `label`, ...)
-  - change which subvolume ID mounts by default (`set-default`)
 - **ZFS**: discovers every imported pool and its filesystem datasets,
   lists snapshots per dataset, and lets you:
   - create, rename, and destroy datasets (non-recursive; zfs itself
@@ -93,7 +92,6 @@ All endpoints are under `/api`. A few examples:
 - `DELETE /api/btrfs/subvolumes` `{"absPath"}`
 - `POST /api/btrfs/snapshots` `{"mount","sourceRelPath","readOnly"}` — goes to `.snapshots/<sourceRelPath>/manual_<timestamp>`
 - `POST /api/btrfs/rename` `{"mount","oldRelPath","newRelPath"}`
-- `POST /api/btrfs/set-default` `{"mount","id"}`
 - `GET /api/btrfs/properties?path=/mnt/disk1/data`
 - `POST /api/btrfs/properties` `{"path","name","value"}`
 - `GET /api/zfs/pools`
