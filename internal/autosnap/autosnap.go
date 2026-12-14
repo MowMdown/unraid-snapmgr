@@ -322,6 +322,7 @@ func Run(cfg Config, s buddy.Settings, opt Options) error {
 }
 
 func runJob(j Job, s buddy.Settings, opt Options) error {
+	progressLabel = j.Name()
 	src, err := sourceStore(j, opt.DryRun)
 	if err != nil {
 		return err
@@ -400,16 +401,18 @@ func Main(args []string, jobsFile, settingsFile, logFile string) int {
 			i++
 		}
 	}
-	log.SetOutput(&sectionWriter{w: os.Stderr})
+	sw := &sectionWriter{w: os.Stderr}
 	if logFile != "" && !opt.DryRun {
 		if fi, err := os.Stat(logFile); err == nil && fi.Size() > 2<<20 {
 			_ = os.Rename(logFile, logFile+".1")
 		}
 		if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			defer f.Close()
-			log.SetOutput(&sectionWriter{w: f})
+			sw = &sectionWriter{w: f}
 		}
 	}
+	log.SetOutput(sw)
+	defer sw.Flush() // runs before f.Close
 	lock, err := os.OpenFile("/var/run/snapmgr-autosnap.lock", os.O_CREATE|os.O_RDWR, 0o644)
 	if err == nil {
 		defer lock.Close()

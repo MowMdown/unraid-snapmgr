@@ -288,6 +288,7 @@ var rsyncShortRe = regexp.MustCompile(`^-[A-Za-z.]+$`)
 var rsyncLongOK = map[string]bool{
 	"--delete": true, "--delete-during": true, "--delete-delay": true, "--numeric-ids": true,
 	"--partial": true, "--inplace": true, "--no-whole-file": true,
+	"--no-inc-recursive": true, "--no-i-r": true,
 }
 var linkDestRe = regexp.MustCompile(`^--link-dest=\.\./((?:autosnap|manual)_[0-9A-Za-z_:-]+)$`)
 
@@ -359,7 +360,7 @@ func serveRsyncSend(s Settings, b Buddy, args []string, stdout io.Writer) error 
 	}
 	opts := args[2 : len(args)-2]
 	for _, o := range opts {
-		if o != "--sender" && !rsyncShortRe.MatchString(o) && o != "--numeric-ids" {
+		if o != "--sender" && !rsyncShortRe.MatchString(o) && o != "--numeric-ids" && o != "--no-inc-recursive" && o != "--no-i-r" {
 			return fmt.Errorf("rsync option %q not allowed", o)
 		}
 	}

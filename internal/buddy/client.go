@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Client talks to a destination's snapmgr over SSH with our own key.
@@ -139,10 +141,10 @@ func (c Client) Rsync(store, name, snap, prev, src string, exclude []string) err
 		args = append(args, "--inplace") // only changed blocks, so snapshots share the rest
 	}
 	args = append(args, strings.TrimSuffix(src, "/")+"/", "root@"+c.Dest.Host+":snapmgr/"+store+"/"+name+"/"+snap)
-	cmd := exec.Command("rsync", args...)
+	cmd := exec.Command("rsync", append([]string{"--info=progress2", "--no-inc-recursive"}, args...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := runWithProgress(cmd); err != nil {
 		// rsync 24 = some files vanished during the copy; fine for a snapshot source.
 		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 24 {
 			return nil
@@ -181,11 +183,11 @@ func (c Client) SendCmd(store, name, snap string) *exec.Cmd {
 
 // RsyncFrom copies the buddy's copy of name/snap into the folder dst.
 func (c Client) RsyncFrom(store, name, snap, dst string) error {
-	cmd := exec.Command("rsync", "-aHAX", "--numeric-ids", "-e", c.sshCommand(),
+	cmd := exec.Command("rsync", "--info=progress2", "--no-inc-recursive", "-aHAX", "--numeric-ids", "-e", c.sshCommand(),
 		"root@"+c.Dest.Host+":snapmgr/"+store+"/"+name+"/"+snap+"/", strings.TrimSuffix(dst, "/")+"/")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := runWithProgress(cmd); err != nil {
 		return fmt.Errorf("%s: rsync: %v: %s", c.Dest.Name, err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
@@ -199,4 +201,60 @@ func (c Client) RecvCmd(kind, name, snap, base string) *exec.Cmd {
 		args = append(args, base)
 	}
 	return c.Cmd(args...)
+}
+
+// RsyncProgress, if set, is told how an rsync copy is going every
+// RsyncProgressEvery, and once more when it ends (final = true).
+var RsyncProgress func(final bool, bytes int64, percent, rate string)
+
+var RsyncProgressEvery = 30 * time.Second
+
+// runWithProgress runs an rsync started with --info=progress2 and passes
+// its overall progress line on to RsyncProgress.
+func runWithProgress(cmd *exec.Cmd) error {
+	var mu sync.Mutex
+	last := ""
+	cmd.Stdout = lineFunc(func(l string) { mu.Lock(); last = l; mu.Unlock() })
+	report := func(final bool) {
+		mu.Lock()
+		l := last
+		mu.Unlock()
+		// "  1,234,567  45%   12.34MB/s    0:01:23 (xfr#12, to-chk=100/2000)"
+		f := strings.Fields(l)
+		if RsyncProgress == nil || len(f) < 3 || !strings.HasSuffix(f[1], "%") {
+			return
+		}
+		b, _ := strconv.ParseInt(strings.ReplaceAll(f[0], ",", ""), 10, 64)
+		RsyncProgress(final, b, f[1], f[2])
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	tick := time.NewTicker(RsyncProgressEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			if err == nil {
+				report(true)
+			}
+			return err
+		case <-tick.C:
+			report(false)
+		}
+	}
+}
+
+// lineFunc is a writer that calls f with each line (split on \r or \n).
+type lineFunc func(string)
+
+func (f lineFunc) Write(p []byte) (int, error) {
+	for _, l := range strings.FieldsFunc(string(p), func(r rune) bool { return r == '\r' || r == '\n' }) {
+		if strings.TrimSpace(l) != "" {
+			f(l)
+		}
+	}
+	return len(p), nil
 }

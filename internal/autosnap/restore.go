@@ -36,6 +36,7 @@ func Restore(j Job, snap, remoteName string, s buddy.Settings, opt Options) (str
 	if !buddy.SnapNameRe.MatchString(snap) {
 		return "", fmt.Errorf("bad snapshot name %q", snap)
 	}
+	progressLabel = j.Name()
 	d, ok := s.Destination(j.Replicate.Dest)
 	if !ok {
 		return "", fmt.Errorf("destination %q isn't set up in Settings", j.Replicate.Dest)

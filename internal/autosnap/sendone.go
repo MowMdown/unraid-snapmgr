@@ -19,6 +19,7 @@ func SendOne(j Job, snap string, s buddy.Settings, opt Options) error {
 	if !buddy.SnapNameRe.MatchString(snap) {
 		return fmt.Errorf("only autosnap_ and manual_ snapshots can be sent (%q)", snap)
 	}
+	progressLabel = j.Name()
 	var c buddy.Client
 	var mode buddy.Mode
 	remote := j.Replicate.Dest != ""
@@ -90,7 +91,7 @@ func sendOneZfs(j Job, snap string, c buddy.Client, mode buddy.Mode, remote bool
 	if from != "" {
 		how = "from " + from
 	}
-	log.Printf("%s: send %s (%s) -> %s, by hand", j.Name(), snap, how, t.label())
+	log.Printf("%s: send %s (%s) -> %s, manual", j.Name(), snap, how, t.label())
 	if opt.DryRun {
 		return nil
 	}
@@ -134,7 +135,7 @@ func sendOneBtrfs(j Job, snap string, c buddy.Client, mode buddy.Mode, remote bo
 		how = "from " + parent
 		cmd = exec.Command("btrfs", "send", "-p", filepath.Join(dir, parent), filepath.Join(dir, snap))
 	}
-	log.Printf("%s: send %s (%s) -> %s, by hand", j.Name(), snap, how, t.label())
+	log.Printf("%s: send %s (%s) -> %s, manual", j.Name(), snap, how, t.label())
 	if opt.DryRun {
 		return nil
 	}
@@ -144,7 +145,7 @@ func sendOneBtrfs(j Job, snap string, c buddy.Client, mode buddy.Mode, remote bo
 // rsyncOne copies one snapshot folder to a buddy that stores rsync copies.
 func rsyncOne(j Job, t buddyTarget, snap, path string, dst, exclude []string, opt Options) error {
 	prev := closest(snap, dst) // hardlink base: the nearest copy there
-	log.Printf("%s: rsync %s -> %s (%s), by hand", j.Name(), snap, t.label(), t.mode)
+	log.Printf("%s: rsync %s -> %s (%s), manual", j.Name(), snap, t.label(), t.mode)
 	if opt.DryRun {
 		return nil
 	}

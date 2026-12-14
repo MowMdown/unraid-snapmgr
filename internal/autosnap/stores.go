@@ -3,12 +3,17 @@ package autosnap
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"snapmgr/internal/btrfs"
+	"snapmgr/internal/buddy"
 )
 
 func run(name string, args ...string) (string, error) {
@@ -26,31 +31,107 @@ func run(name string, args ...string) (string, error) {
 func pipe(send, recv *exec.Cmd) error {
 	var sendErr, recvErr bytes.Buffer
 	send.Stderr, recv.Stderr = &sendErr, &recvErr
-	r, w, err := os.Pipe()
+	// send -> (us, counting) -> recv. A dead receiver makes our copy fail
+	// and close the send side, so neither end hangs.
+	sr, sw, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	send.Stdout, recv.Stdin = w, r
+	rr, rw, err := os.Pipe()
+	if err != nil {
+		sr.Close()
+		sw.Close()
+		return err
+	}
+	send.Stdout, recv.Stdin = sw, rr
 	if err := recv.Start(); err != nil {
-		r.Close()
-		w.Close()
+		sr.Close()
+		sw.Close()
+		rr.Close()
+		rw.Close()
 		return err
 	}
 	if err := send.Start(); err != nil {
-		r.Close()
-		w.Close()
+		sr.Close()
+		sw.Close()
+		rr.Close()
+		rw.Close()
 		_ = recv.Wait()
 		return err
 	}
-	// The children hold their own copies now.
-	r.Close()
-	w.Close()
+	sw.Close() // the children hold their own copies now
+	rr.Close()
+
+	var n atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(countWriter{rw, &n}, sr)
+		rw.Close()
+		sr.Close()
+		close(done)
+	}()
+	start := time.Now()
+	tick := time.NewTicker(progressEvery)
+wait:
+	for {
+		select {
+		case <-done:
+			break wait
+		case <-tick.C:
+			el := time.Since(start)
+			log.Printf("%s: progress %s · %s/s", progressLabel, humanBytes(n.Load()), humanBytes(int64(float64(n.Load())/el.Seconds())))
+		}
+	}
+	tick.Stop()
 	se := send.Wait()
 	re := recv.Wait()
 	if se != nil || re != nil {
 		return fmt.Errorf("send: %v %s / receive: %v %s", se, strings.TrimSpace(sendErr.String()), re, strings.TrimSpace(recvErr.String()))
 	}
+	logMoved(n.Load(), time.Since(start))
 	return nil
+}
+
+// progressLabel is the job name progress lines are logged under (runs
+// are one job at a time).
+var progressLabel string
+
+const progressEvery = 30 * time.Second
+
+// logMoved logs how much a send moved, if it was worth mentioning.
+func logMoved(bytes int64, el time.Duration) {
+	if bytes < 1<<20 && el < 10*time.Second {
+		return
+	}
+	rate := ""
+	if el >= time.Second {
+		rate = " · " + humanBytes(int64(float64(bytes)/el.Seconds())) + "/s"
+	}
+	log.Printf("%s: moved %s in %s%s", progressLabel, humanBytes(bytes), el.Round(time.Second), rate)
+}
+
+type countWriter struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c countWriter) Write(p []byte) (int, error) {
+	k, err := c.w.Write(p)
+	c.n.Add(int64(k))
+	return k, err
+}
+
+func humanBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
 // ---- zfs ----
@@ -151,4 +232,14 @@ func sourceStore(j Job, dryRun bool) (store, error) {
 		return btrfsStore{dir: dir, source: filepath.Join(top, j.Path)}, nil
 	}
 	return nil, fmt.Errorf("unknown kind %q", j.Kind)
+}
+
+func init() {
+	buddy.RsyncProgress = func(final bool, bytes int64, percent, rate string) {
+		if final {
+			log.Printf("%s: moved %s · %s", progressLabel, humanBytes(bytes), rate)
+			return
+		}
+		log.Printf("%s: progress %s · %s · %s", progressLabel, humanBytes(bytes), percent, rate)
+	}
 }

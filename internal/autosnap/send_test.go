@@ -113,24 +113,30 @@ func TestSectionWriter(t *testing.T) {
 	for _, l := range []string{
 		"2026/12/14 15:36:51 run start: 2 of 2 jobs enabled",
 		"2026/12/14 15:36:51 btrfs:/mnt/disks/recon/test: take autosnap_2026-12-14_15-36-51_frequent",
-		"2026/12/14 15:36:52 btrfs:/mnt/disks/recon/test: ok, 5 autosnaps kept, 5 taken, 0 pruned",
-		"2026/12/14 15:36:52 zfs:cache/appdata: ok, 3 autosnaps kept, 0 taken, 0 pruned",
+		"2026/12/14 15:36:51 btrfs:/mnt/disks/recon/test: take autosnap_2026-12-14_15-36-51_hourly",
+		"2026/12/14 15:36:51 btrfs:/mnt/disks/recon/test: send autosnap_2026-12-14_15-36-51_hourly (from autosnap_2026-12-13_15-36-51_daily) -> ugreenRAID:recon/test",
+		"2026/12/14 15:36:52 btrfs:/mnt/disks/recon/test: ok, 5 autosnaps kept, 2 taken, 0 pruned",
+		"2026/12/14 15:36:52 zfs:cache/appdata: prune autosnap_2026-12-14_11:00:00_hourly",
+		"2026/12/14 15:36:52 zfs:cache/appdata: prune autosnap_2026-12-14_12:00:00_hourly",
+		"2026/12/14 15:36:52 zfs:cache/appdata: ok, 3 autosnaps kept, 0 taken, 2 pruned",
 		"2026/12/14 15:36:53 run done in 2.051s: 2 ok, 0 failed",
-		"2026/12/14 15:37:30 btrfs:/mnt/disks/recon/test: send manual_x, by hand",
 	} {
 		w.Write([]byte(l + "\n"))
 	}
+	w.Flush()
 	want := `
-═══ 2026-12-14 15:36:51 · run start: 2 of 2 jobs enabled
-  ── btrfs:/mnt/disks/recon/test
-     15:36:51  take autosnap_2026-12-14_15-36-51_frequent
-     15:36:52  ok, 5 autosnaps kept, 5 taken, 0 pruned
-  ── zfs:cache/appdata
-     15:36:52  ok, 3 autosnaps kept, 0 taken, 0 pruned
-═══ 15:36:53 · run done in 2.051s: 2 ok, 0 failed
+━━ run · 2026-12-14 15:36:51 · 2 of 2 jobs enabled
 
-─── 2026-12-14 15:37:30 · btrfs:/mnt/disks/recon/test
-     15:37:30  send manual_x, by hand
+  ▸ btrfs  /mnt/disks/recon/test
+    15:36:51  took    frequent, hourly
+    15:36:51  send    hourly 15:36:51 · from daily 2026-12-13 15:36:51
+    15:36:52  ✓ ok    5 kept, 2 taken, 0 pruned
+
+  ▸ zfs    cache/appdata
+    15:36:52  prune   hourly 11:00:00, hourly 12:00:00
+    15:36:52  ✓ ok    3 kept, 0 taken, 2 pruned
+
+━━ done · 2.051s · 2 ok, 0 failed
 `
 	if b.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", b.String(), want)
