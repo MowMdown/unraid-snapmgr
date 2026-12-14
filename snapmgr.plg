@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14f">
-<!ENTITY md5       "6eb054b447389c31ec3d864c422f0738">
+<!ENTITY version   "2026.12.14g">
+<!ENTITY md5       "a203fd4fdb65b285232965b4ea5dcb90">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,7 +13,7 @@
 
 <CHANGES>
 ###&version;
-- Buddies: storage type and location per buddy
+- Convert: only treat inode 256 as a subvolume on btrfs
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
