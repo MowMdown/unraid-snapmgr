@@ -69,6 +69,18 @@ func (c Client) Info() (Info, error) {
 	return i, nil
 }
 
+// Inventory lists everything the buddy stores for us.
+func (c Client) Inventory() (Inventory, error) {
+	var inv Inventory
+	if err := c.call(&inv, "inventory"); err != nil {
+		if strings.HasSuffix(err.Error(), "bad request") {
+			return inv, fmt.Errorf("%s runs an older snapmgr that can't list backups; update it there", c.Dest.Name)
+		}
+		return inv, err
+	}
+	return inv, nil
+}
+
 // Mode is how a source of one kind gets to a buddy.
 type Mode struct {
 	Store string // where it lands there: zfs, btrfs or folder

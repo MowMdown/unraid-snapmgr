@@ -1,6 +1,7 @@
 package buddy
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,6 +161,46 @@ func TestValidateLocations(t *testing.T) {
 		err := Settings{Receive: Receive{Enabled: true, Buddies: c.buddies}}.Validate()
 		if (err == nil) != c.ok {
 			t.Errorf("%+v: err = %v", c.buddies, err)
+		}
+	}
+}
+
+func TestInventoryFolders(t *testing.T) {
+	dir := t.TempDir()
+	loc := filepath.Join(dir, "store", "bob")
+	const a, b = "autosnap_2026-12-14_14-42-12_daily", "autosnap_2026-12-14_14-45-01_frequent"
+	for _, p := range []string{
+		"recon/test/" + a, "recon/test/" + b, "recon/test/.live/x",
+		"recon/test/sub/" + a, "recon/test/" + b + ".incomplete", "cache/appdata/" + a, "empty/folder",
+	} {
+		if err := os.MkdirAll(filepath.Join(loc, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "settings.json")
+	s := Settings{Receive: Receive{Enabled: true, Buddies: []Buddy{{Name: "bob", Key: testKey, Enabled: true, Type: "rsync", Location: loc}}}}
+	if err := Save(file, s); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := serve(file, "bob", "snapmgr inventory", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var inv Inventory
+	if err := json.Unmarshal([]byte(out.String()), &inv); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, it := range inv.Items {
+		got[it.Name] = len(it.Snaps)
+	}
+	want := map[string]int{"recon/test": 2, "recon/test/sub": 1, "cache/appdata": 1}
+	if inv.Store != "folder" || len(got) != len(want) {
+		t.Fatalf("inventory = %+v", inv)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %d snaps, want %d (%+v)", k, got[k], v, inv)
 		}
 	}
 }

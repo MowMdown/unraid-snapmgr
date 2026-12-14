@@ -523,3 +523,5 @@ span.fold { cursor: default; }
 button.fold:hover { color: var(--text); }
 button.fold:hover .ch { border-color: currentColor; }
 @media (prefers-reduced-motion: reduce) { .fold .ch::before, .fold .ch::after { transition: none; } }
+
+.usage-bar.wide { max-width: 360px; margin: 6px 0 14px; }

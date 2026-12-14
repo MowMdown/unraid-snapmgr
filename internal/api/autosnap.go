@@ -300,3 +300,23 @@ func handleTestDestination(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, info)
 }
+
+// handleBuddyInventory lists what destination ?dest= stores for us.
+func handleBuddyInventory(w http.ResponseWriter, r *http.Request) {
+	s, err := buddy.Load(SettingsFile())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	d, ok := s.Destination(r.URL.Query().Get("dest"))
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("no such destination"))
+		return
+	}
+	inv, err := buddy.Client{Dest: d}.Inventory()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inv)
+}

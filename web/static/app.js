@@ -90,6 +90,13 @@ async function refreshSidebar() {
       sidebar.appendChild(el("div", { class: "hint" },
         "Back up to a buddy's server, or let buddies back up to yours. Both sides run snapmgr."));
       await renderSettings();
+    } else if (state.fsType === "buddies") {
+      sidebarLabel.textContent = "Backups at buddies";
+      const resp = await api("/api/settings");
+      const dests = resp.settings.destinations || [];
+      renderBuddySidebar(dests);
+      if (dests.length) selectBuddy(dests[0], dests);
+      else content.innerHTML = `<div class="empty-state">No buddies to send to yet. Add one in the Settings tab.</div>`;
     } else if (state.fsType === "jobs") {
       sidebarLabel.textContent = "Schedules";
       sidebar.appendChild(el("div", { class: "hint" },
@@ -158,6 +165,112 @@ function renderZfsSidebar() {
     ]);
     sidebar.appendChild(card);
   }
+}
+
+/* ---------------- buddies: what they store for us ---------------- */
+
+let selectedBuddy = "";
+
+function renderBuddySidebar(dests) {
+  sidebar.innerHTML = "";
+  for (const d of dests) {
+    sidebar.appendChild(el("button", {
+      class: "fs-card" + (d.name === selectedBuddy ? " active" : ""),
+      onclick: () => selectBuddy(d, dests),
+    }, [
+      el("div", { class: "name" }, d.name),
+      el("div", { class: "meta" }, d.host + (d.port ? `:${d.port}` : "")),
+    ]));
+  }
+}
+
+async function selectBuddy(d, dests) {
+  selectedBuddy = d.name;
+  renderBuddySidebar(dests);
+  content.innerHTML = `<div class="empty-state">Asking ${d.name}&hellip;</div>`;
+  let inv;
+  try {
+    inv = await api(`/api/buddies/inventory?dest=${encodeURIComponent(d.name)}`);
+  } catch (err) {
+    content.innerHTML = "";
+    content.appendChild(el("div", { class: "toolbar" }, [el("h1", {}, d.name), el("div", { class: "spacer" }),
+      el("button", { class: "btn", onclick: () => selectBuddy(d, dests) }, "Refresh")]));
+    showError(content, err);
+    return;
+  }
+  if (selectedBuddy !== d.name) return; // clicked another one meanwhile
+  renderBuddyInventory(d, dests, inv);
+}
+
+function renderBuddyInventory(d, dests, inv) {
+  content.innerHTML = "";
+  const storeName = { zfs: "zfs datasets", btrfs: "btrfs snapshots", folder: "rsync folders (hardlinks)" }[inv.store] || inv.store;
+  const quota = inv.quotaBytes ? `${formatBytes(inv.usedBytes)} of ${formatBytes(inv.quotaBytes)}` : `${formatBytes(inv.usedBytes)}, no quota`;
+  content.appendChild(el("div", { class: "toolbar" }, [
+    el("h1", {}, d.name), el("div", { class: "spacer" }),
+    el("button", { class: "btn", onclick: () => selectBuddy(d, dests) }, "Refresh"),
+  ]));
+  const pct = inv.quotaBytes ? Math.min(100, Math.round((inv.usedBytes / inv.quotaBytes) * 100)) : 0;
+  content.appendChild(el("div", { class: "hint" }, `Stored as ${storeName} \u00b7 ${quota}`));
+  if (inv.quotaBytes) content.appendChild(el("div", { class: "usage-bar wide" }, el("div", { style: `width:${pct}%` })));
+  if (!inv.items.length) {
+    content.appendChild(el("div", { class: "empty-state" }, `Nothing stored at ${d.name} yet.`));
+    return;
+  }
+
+  // Nest by name: recon/test -> recon > test.
+  const root = { name: "", path: "", children: [], item: null };
+  const nodes = new Map([["", root]]);
+  const nodeFor = (path) => {
+    if (nodes.has(path)) return nodes.get(path);
+    const parts = path.split("/");
+    const parent = nodeFor(parts.slice(0, -1).join("/"));
+    const n = { name: parts[parts.length - 1], path, children: [], item: null };
+    parent.children.push(n);
+    nodes.set(path, n);
+    return n;
+  };
+  for (const it of inv.items) nodeFor(it.name).item = it;
+  const sortTree = (n) => { n.children.sort((a, b) => a.name.localeCompare(b.name)); n.children.forEach(sortTree); };
+  sortTree(root);
+
+  const open = treeState("buddy:" + d.name);
+  const tbody = el("tbody");
+  // autosnap_2026-12-14_14-42-12_daily -> "2026-12-14 14:42:12"
+  const when = (snap) => {
+    const m = snap.match(/^autosnap_(\d{4}-\d\d-\d\d)_(\d\d)[-:](\d\d)[-:](\d\d)_/);
+    return m ? `${m[1]} ${m[2]}:${m[3]}:${m[4]}` : "";
+  };
+  const walk = (node, depth, parent) => {
+    for (const child of node.children) {
+      const it = child.item;
+      const snaps = it ? [...it.snaps].sort((a, b) => b.name.localeCompare(a.name)) : [];
+      const key = "n:" + child.path;
+      const defOpen = !it; // folders open, backups closed
+      const isOpen = open.get(key, defOpen);
+      const count = el("span", { class: "tree-count" }, it ? `${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}` : "");
+      count.hidden = isOpen;
+      const tr = treeRow({
+        parent, depth, name: [child.name, count], muted: !it, title: child.path,
+        expandable: child.children.length > 0 || snaps.length > 0, isOpen,
+        onToggle: (row) => { open.flip(key, defOpen); setTreeOpen(row, !row._open); count.hidden = row._open; },
+        cells: [it ? el("span", { class: "badge" }, "backup") : el("span", { class: "badge ro" }, "folder"), "", ""],
+      });
+      tbody.appendChild(tr);
+      walk(child, depth + 1, tr);
+      for (const sn of snaps) {
+        tbody.appendChild(treeRow({
+          parent: tr, depth: depth + 1, name: sn.name, title: `${child.path}/${sn.name}`,
+          cells: [el("span", { class: "badge snapshot" }, "snapshot"), sn.used ? formatBytes(sn.used) : "\u2013", when(sn.name)],
+        }));
+      }
+    }
+  };
+  walk(root, 0, null);
+  content.appendChild(el("table", { class: "tree" }, [
+    el("thead", {}, el("tr", {}, ["Name", "Type", "Used", "Taken", ""].map((h) => el("th", {}, h)))),
+    tbody,
+  ]));
 }
 
 /* ---------------- btrfs content ---------------- */

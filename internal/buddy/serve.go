@@ -24,6 +24,7 @@ import (
 //	snapmgr commit  <store> <name> <snap> [<extra>...]    after an rsync
 //	snapmgr destroy <store> <name> <snap>
 //	rsync --server … . snapmgr/<store>/<name>/<snap>     file-level copy
+//	snapmgr inventory                                    everything stored for you
 //
 // <name> is a path like "recon/test" or "cache/appdata", see RemoteName.
 //
@@ -48,6 +49,25 @@ type Info struct {
 	Folder     bool   `json:"folder"`
 	QuotaBytes uint64 `json:"quotaBytes"` // 0 = no limit
 	UsedBytes  uint64 `json:"usedBytes"`
+}
+
+// Inventory is the answer to `inventory`: every backup stored for the
+// sender, with its snapshots.
+type Inventory struct {
+	Store      string          `json:"store"`
+	QuotaBytes uint64          `json:"quotaBytes"`
+	UsedBytes  uint64          `json:"usedBytes"`
+	Items      []InventoryItem `json:"items"`
+}
+
+type InventoryItem struct {
+	Name  string          `json:"name"` // e.g. recon/test
+	Snaps []InventorySnap `json:"snaps"`
+}
+
+type InventorySnap struct {
+	Name string `json:"name"`
+	Used uint64 `json:"used,omitempty"` // zfs only
 }
 
 // ListReply is the answer to `list`.
@@ -102,6 +122,14 @@ func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer
 		}
 		info.UsedBytes, _ = Used(b)
 		return json.NewEncoder(stdout).Encode(info)
+	}
+
+	if verb == "inventory" {
+		inv, err := inventory(b)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(inv)
 	}
 
 	if len(args) < 2 {
@@ -609,4 +637,71 @@ func run(stdin io.Reader, name string, args ...string) (string, error) {
 		return "", fmt.Errorf("%s %s: %w: %s", name, args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return out.String(), nil
+}
+
+// inventory lists what's stored for buddy b: on zfs every dataset with
+// autosnap_ snapshots, elsewhere every folder holding autosnap_ folders.
+func inventory(b Buddy) (Inventory, error) {
+	store, base, err := StoreOf(b)
+	if err != nil {
+		return Inventory{}, err
+	}
+	inv := Inventory{Store: store, QuotaBytes: uint64(b.QuotaGB) << 30, Items: []InventoryItem{}}
+	inv.UsedBytes, _ = Used(b)
+	index := map[string]int{}
+	add := func(name string, sn InventorySnap) {
+		i, ok := index[name]
+		if !ok {
+			i = len(inv.Items)
+			index[name] = i
+			inv.Items = append(inv.Items, InventoryItem{Name: name})
+		}
+		inv.Items[i].Snaps = append(inv.Items[i].Snaps, sn)
+	}
+	if store == "zfs" {
+		out, err := run(nil, "zfs", "list", "-H", "-p", "-o", "name,used", "-t", "snapshot", "-r", base)
+		if err != nil {
+			if strings.Contains(err.Error(), "does not exist") {
+				return inv, nil
+			}
+			return inv, err
+		}
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			f := strings.Split(l, "\t")
+			if len(f) != 2 {
+				continue
+			}
+			ds, snap, ok := strings.Cut(f[0], "@")
+			if !ok || !strings.HasPrefix(ds, base+"/") || !autosnapRe.MatchString(snap) {
+				continue
+			}
+			used, _ := strconv.ParseUint(f[1], 10, 64)
+			add(strings.TrimPrefix(ds, base+"/"), InventorySnap{Name: snap, Used: used})
+		}
+	} else {
+		var walk func(dir, rel string, depth int)
+		walk = func(dir, rel string, depth int) {
+			entries, err := os.ReadDir(dir)
+			if err != nil || depth > 16 {
+				return
+			}
+			for _, e := range entries {
+				n := e.Name()
+				if !e.IsDir() {
+					continue
+				}
+				switch {
+				case autosnapRe.MatchString(n):
+					if rel != "" {
+						add(rel, InventorySnap{Name: n})
+					}
+				case strings.HasPrefix(n, ".") || strings.HasSuffix(n, incomplete):
+				default:
+					walk(filepath.Join(dir, n), strings.TrimPrefix(rel+"/"+n, "/"), depth+1)
+				}
+			}
+		}
+		walk(base, "", 0)
+	}
+	return inv, nil
 }
