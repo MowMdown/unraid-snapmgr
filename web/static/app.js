@@ -172,6 +172,12 @@ function renderBtrfsSubvolumes(fs, subs) {
                      el("button", { class: "btn", onclick: () => openPropertiesDialog({
                        kind: "btrfs", target: fs.mountpoint, label: fs.mountpoint,
                      }) }, "Filesystem properties"),
+                     el("button", { class: "btn", onclick: () => openConvertDialog({
+                       what: "subvolume", root: fs.mountpoint, nested: true,
+                       list: (rel) => api(`/api/btrfs/folders?mount=${encodeURIComponent(fs.mountpoint)}&relPath=${encodeURIComponent(rel)}`),
+                       convert: (rel) => api("/api/btrfs/convert", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, relPath: rel }) }),
+                       done: () => selectBtrfsFilesystem(fs),
+                     }) }, "Convert folder"),
                      el("button", { class: "btn", onclick: () => openBtrfsCreateSubvolumeDialog(fs) }, "+ New subvolume"),
   ]);
   content.appendChild(toolbar);
@@ -359,6 +365,12 @@ function renderZfsDatasets(pool) {
                          el("td", {}, el("div", { class: "row-actions" }, [
                            el("button", { class: "btn small", onclick: () => selectZfsDataset(ds) }, "View snapshots"),
                                          el("button", { class: "btn small", onclick: () => openZfsSnapshotDialog(ds) }, "Snapshot"),
+                                         el("button", { class: "btn small", onclick: () => openConvertDialog({
+                                           what: "dataset", root: ds.mountpoint, nested: false,
+                                           list: () => api(`/api/zfs/folders?dataset=${encodeURIComponent(ds.name)}`),
+                                           convert: (rel) => api("/api/zfs/convert", { method: "POST", body: JSON.stringify({ dataset: ds.name, folder: rel }) }),
+                                           done: () => selectZfsPool(pool),
+                                         }) }, "Convert folder"),
                                          el("button", { class: "btn small", onclick: () => openPropertiesDialog({
                                            kind: "zfs", target: ds.name, label: ds.name,
                                          }) }, "Properties"),
@@ -553,6 +565,64 @@ function openRenameDialog({ label, oldValue, onConfirm }) {
   };
   form.addEventListener("submit", onSubmit);
   dlg.querySelector("[data-close]").onclick = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };
+}
+
+/* ---------------- convert folder dialog ---------------- */
+// Browse folders under root and turn one into a subvolume/dataset.
+// nested=false (zfs) only offers folders directly in root.
+
+function openConvertDialog({ what, root, nested, list, convert, done }) {
+  const dlg = document.getElementById("dlg-convert");
+  const body = document.getElementById("dlg-convert-body");
+  document.getElementById("dlg-convert-title").textContent = `Convert folder to ${what}`;
+  dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  dlg.showModal();
+  let busy = false;
+
+  async function show(rel) {
+    body.innerHTML = `<div class="empty-state">Loading&hellip;</div>`;
+    let folders;
+    try { folders = await list(rel); } catch (err) { body.innerHTML = ""; showError(body, err); return; }
+    body.innerHTML = "";
+    body.appendChild(el("div", { class: "hint" },
+      `Copies the folder into a new ${what} of the same name, then removes the old folder. ` +
+      `Stop Docker containers, VMs and shares using it first.`));
+    const crumbs = el("div", { class: "path" }, root + (rel ? "/" + rel : ""));
+    body.appendChild(crumbs);
+    const rows = el("tbody");
+    if (rel) {
+      rows.appendChild(el("tr", {}, [el("td", {}, el("button", { class: "btn small", onclick: () => show(rel.split("/").slice(0, -1).join("/")) }, "\u2191 Up")), el("td")]));
+    }
+    for (const f of folders || []) {
+      const sub = rel ? `${rel}/${f.name}` : f.name;
+      rows.appendChild(el("tr", {}, [
+        el("td", { class: "path" }, nested
+          ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); show(sub); } }, f.name + "/")
+          : f.name + "/"),
+        el("td", {}, f.mount
+          ? el("span", { class: "badge" }, `already a ${what}`)
+          : el("button", { class: "btn small primary", onclick: async (e) => {
+              if (busy) return;
+              if (!confirm(`Convert ${root}/${sub} to a ${what}?\n\nThe data is copied into the new ${what}, then the old folder is deleted. Make sure nothing is using it.`)) return;
+              busy = true;
+              e.target.textContent = "Converting\u2026";
+              try {
+                await convert(sub);
+                busy = false;
+                dlg.close();
+                done();
+              } catch (err) {
+                busy = false;
+                e.target.textContent = "Convert";
+                showError(body, err);
+              }
+            } }, "Convert")),
+      ]));
+    }
+    if (!(folders || []).length) rows.appendChild(el("tr", {}, el("td", { class: "empty-state" }, "No folders here.")));
+    body.appendChild(el("table", {}, rows));
+  }
+  show("");
 }
 
 /* ---------------- shared properties dialog ---------------- */

@@ -5,9 +5,14 @@ package zfs
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+
+	"snapmgr/internal/diskutil"
 )
 
 // Pool describes one zpool.
@@ -383,4 +388,78 @@ func InheritProperty(name, property string, recursive bool) error {
 	args = append(args, property, name)
 	_, err := run("zfs", args...)
 	return err
+}
+
+var folderName = regexp.MustCompile(`^[A-Za-z0-9_.: -]+$`)
+
+// ConvertToDataset turns the plain folder name, sitting directly in
+// dataset's mountpoint, into child dataset dataset/name with the same
+// contents. On failure the original folder is put back.
+func ConvertToDataset(dataset, name string) error {
+	if !folderName.MatchString(name) || name == "." || name == ".." {
+		return fmt.Errorf("%q can't be a dataset name (use letters, digits, _ - . : and space)", name)
+	}
+	out, err := run("zfs", "get", "-Hp", "-o", "value", "mountpoint,mounted,available", dataset)
+	if err != nil {
+		return err
+	}
+	v := strings.Split(strings.TrimSpace(out), "\n")
+	if len(v) != 3 || !strings.HasPrefix(v[0], "/") || v[1] != "yes" {
+		return fmt.Errorf("%s is not mounted at a normal path", dataset)
+	}
+	child := dataset + "/" + name
+	if _, err := run("zfs", "list", "-H", "-o", "name", child); err == nil {
+		return fmt.Errorf("dataset %s already exists", child)
+	}
+	path := filepath.Join(v[0], name)
+	if err := diskutil.CheckPlainFolder(path); err != nil {
+		return err
+	}
+	size, err := diskutil.DirSize(path)
+	if err != nil {
+		return err
+	}
+	avail, _ := strconv.ParseUint(v[2], 10, 64)
+	if size > avail {
+		return fmt.Errorf("not enough free space: folder is %d bytes, %s has %d free", size, dataset, avail)
+	}
+
+	old := path + ".snapmgr-old"
+	if err := os.Rename(path, old); err != nil {
+		return fmt.Errorf("could not move folder aside, nothing changed: %w", err)
+	}
+	restore := func() {
+		_, _ = run("zfs", "destroy", child)
+		_ = os.Remove(path)
+		_ = os.Rename(old, path)
+	}
+	if _, err := run("zfs", "create", child); err != nil {
+		restore()
+		return fmt.Errorf("folder restored: %w", err)
+	}
+	if mp, _ := run("zfs", "get", "-H", "-o", "value", "mountpoint", child); strings.TrimSpace(mp) != path {
+		restore()
+		return fmt.Errorf("new dataset mounted at %q, not %s; folder restored", strings.TrimSpace(mp), path)
+	}
+	if err := diskutil.CopyContents(old, path, "auto"); err != nil {
+		restore()
+		return fmt.Errorf("copy failed, folder restored: %w", err)
+	}
+	if err := diskutil.RemoveTree(old); err != nil {
+		return fmt.Errorf("converted, but the old copy at %s could not be removed: %w", old, err)
+	}
+	return nil
+}
+
+// Mountpoint returns where dataset is mounted, or an error if it isn't.
+func Mountpoint(dataset string) (string, error) {
+	out, err := run("zfs", "get", "-H", "-o", "value", "mountpoint,mounted", dataset)
+	if err != nil {
+		return "", err
+	}
+	v := strings.Split(strings.TrimSpace(out), "\n")
+	if len(v) != 2 || !strings.HasPrefix(v[0], "/") || v[1] != "yes" {
+		return "", fmt.Errorf("%s is not mounted at a normal path", dataset)
+	}
+	return v[0], nil
 }

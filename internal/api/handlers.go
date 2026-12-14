@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"snapmgr/internal/btrfs"
+	"snapmgr/internal/diskutil"
 	"snapmgr/internal/zfs"
 )
 
@@ -42,6 +43,10 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/zfs/properties", handleZfsGetProperties)
 	mux.HandleFunc("POST /api/zfs/properties", handleZfsSetProperty)
 	mux.HandleFunc("POST /api/zfs/properties/inherit", handleZfsInheritProperty)
+	mux.HandleFunc("GET /api/btrfs/folders", handleBtrfsFolders)
+	mux.HandleFunc("POST /api/btrfs/convert", handleBtrfsConvert)
+	mux.HandleFunc("GET /api/zfs/folders", handleZfsFolders)
+	mux.HandleFunc("POST /api/zfs/convert", handleZfsConvert)
 	mux.HandleFunc("GET /api/zfs/pool-properties", handleZfsGetPoolProperties)
 	mux.HandleFunc("POST /api/zfs/pool-properties", handleZfsSetPoolProperty)
 
@@ -572,4 +577,89 @@ func handleZfsSetPoolProperty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "property set"})
+}
+
+// ---- convert folder -> subvolume / dataset ----
+
+func handleBtrfsFolders(w http.ResponseWriter, r *http.Request) {
+	top, err := btrfs.TopPath(r.URL.Query().Get("mount"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	dir, err := safeJoin(top, r.URL.Query().Get("relPath"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	folders, err := diskutil.ListFolders(dir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, folders)
+}
+
+type btrfsConvertRequest struct {
+	Mount   string `json:"mount"`
+	RelPath string `json:"relPath"`
+}
+
+func handleBtrfsConvert(w http.ResponseWriter, r *http.Request) {
+	var req btrfsConvertRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	top, err := btrfs.TopPath(req.Mount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	path, err := safeJoin(top, req.RelPath)
+	if err != nil || path == filepath.Clean(top) {
+		writeError(w, http.StatusBadRequest, errors.New("pick a folder inside the filesystem"))
+		return
+	}
+	if err := btrfs.ConvertToSubvolume(path); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "converted", "path": path})
+}
+
+func handleZfsFolders(w http.ResponseWriter, r *http.Request) {
+	mp, err := zfs.Mountpoint(r.URL.Query().Get("dataset"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	folders, err := diskutil.ListFolders(mp)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, folders)
+}
+
+type zfsConvertRequest struct {
+	Dataset string `json:"dataset"`
+	Folder  string `json:"folder"`
+}
+
+func handleZfsConvert(w http.ResponseWriter, r *http.Request) {
+	var req zfsConvertRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Dataset == "" || req.Folder == "" {
+		writeError(w, http.StatusBadRequest, errors.New("dataset and folder are required"))
+		return
+	}
+	if err := zfs.ConvertToDataset(req.Dataset, req.Folder); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "converted", "dataset": req.Dataset + "/" + req.Folder})
 }
