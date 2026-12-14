@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14o">
-<!ENTITY md5       "6d837b594d172932c3d6d6ff32f7f7f9">
+<!ENTITY version   "2026.12.14p">
+<!ENTITY md5       "7e55a8083034f93c0ac4d7f6df1c7151">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,7 +13,10 @@
 
 <CHANGES>
 ###&version;
-- Restore from a buddy
+- Own confirm window, only for destructive actions
+- Restore when the original is gone: pick where the copy goes
+- Trees start collapsed and remember what's open (in the browser)
+- Buddies tab: one row per backup (recon/test), no folder levels
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
