@@ -248,6 +248,9 @@ type Property struct {
 	// accepts at creation time.
 	Editable bool     `json:"editable"`
 	Choices  []string `json:"choices,omitempty"`
+	// Open means other typed values are allowed besides Choices
+	// (sizes, paths, free text); otherwise Choices is the full set.
+	Open bool `json:"open,omitempty"`
 }
 
 var onOff = []string{"on", "off"}
@@ -255,41 +258,47 @@ var onOff = []string{"on", "off"}
 // choices are suggested values for common properties; any value can still
 // be typed in.
 var choices = map[string][]string{
-	"compression":        {"on", "off", "lz4", "zstd", "zstd-fast", "gzip", "zle", "lzjb"},
-	"atime":              onOff,
-	"relatime":           onOff,
-	"readonly":           onOff,
-	"exec":               onOff,
-	"setuid":             onOff,
-	"devices":            onOff,
-	"overlay":            onOff,
-	"vscan":              onOff,
-	"nbmand":             onOff,
-	"zoned":              onOff,
-	"sync":               {"standard", "always", "disabled"},
-	"xattr":              {"sa", "on", "off", "dir"},
-	"acltype":            {"off", "posix", "nfsv4"},
-	"aclinherit":         {"discard", "noallow", "restricted", "passthrough", "passthrough-x"},
-	"aclmode":            {"discard", "groupmask", "passthrough", "restricted"},
-	"recordsize":         {"4K", "8K", "16K", "32K", "64K", "128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"},
-	"logbias":            {"latency", "throughput"},
-	"primarycache":       {"all", "metadata", "none"},
-	"secondarycache":     {"all", "metadata", "none"},
-	"dedup":              {"off", "on", "verify", "sha256", "sha512", "skein", "blake3"},
-	"checksum":           {"on", "off", "fletcher4", "sha256", "sha512", "skein", "edonr", "blake3"},
-	"snapdir":            {"hidden", "visible", "disabled"},
-	"canmount":           {"on", "off", "noauto"},
-	"redundant_metadata": {"all", "most", "some", "none"},
-	"dnodesize":          {"legacy", "auto", "1k", "2k", "4k", "8k", "16k"},
-	"copies":             {"1", "2", "3"},
-	"quota":              {"none"},
-	"refquota":           {"none"},
-	"reservation":        {"none"},
-	"refreservation":     {"none", "auto"},
-	"mountpoint":         {"none", "legacy"},
-	"direct":             {"disabled", "standard", "always"},
-	"sharenfs":           onOff,
-	"sharesmb":           onOff,
+	"compression":          compressionChoices(),
+	"atime":                onOff,
+	"relatime":             onOff,
+	"readonly":             onOff,
+	"exec":                 onOff,
+	"setuid":               onOff,
+	"devices":              onOff,
+	"overlay":              onOff,
+	"vscan":                onOff,
+	"nbmand":               onOff,
+	"zoned":                onOff,
+	"sync":                 {"standard", "always", "disabled"},
+	"xattr":                {"sa", "on", "off", "dir"},
+	"acltype":              {"off", "posix", "nfsv4"},
+	"aclinherit":           {"discard", "noallow", "restricted", "passthrough", "passthrough-x"},
+	"aclmode":              {"discard", "groupmask", "passthrough", "restricted"},
+	"recordsize":           {"4K", "8K", "16K", "32K", "64K", "128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"},
+	"logbias":              {"latency", "throughput"},
+	"primarycache":         {"all", "metadata", "none"},
+	"secondarycache":       {"all", "metadata", "none"},
+	"dedup":                {"off", "on", "verify", "sha256", "sha512", "skein", "blake3"},
+	"checksum":             {"on", "off", "fletcher4", "sha256", "sha512", "skein", "edonr", "blake3"},
+	"snapdir":              {"hidden", "visible", "disabled"},
+	"canmount":             {"on", "off", "noauto"},
+	"redundant_metadata":   {"all", "most", "some", "none"},
+	"dnodesize":            {"legacy", "auto", "1k", "2k", "4k", "8k", "16k"},
+	"copies":               {"1", "2", "3"},
+	"quota":                {"none"},
+	"refquota":             {"none"},
+	"reservation":          {"none"},
+	"refreservation":       {"none", "auto"},
+	"mountpoint":           {"none", "legacy"},
+	"direct":               {"disabled", "standard", "always"},
+	"sharenfs":             onOff,
+	"sharesmb":             onOff,
+	"volmode":              {"default", "full", "geom", "dev", "none"},
+	"snapdev":              {"hidden", "visible"},
+	"prefetch":             {"all", "metadata", "none"},
+	"longname":             onOff,
+	"keylocation":          {"prompt"},
+	"special_small_blocks": {"0", "4K", "8K", "16K", "32K", "64K", "128K"},
 	// pool
 	"autoexpand":    onOff,
 	"autoreplace":   onOff,
@@ -298,6 +307,28 @@ var choices = map[string][]string{
 	"multihost":     onOff,
 	"delegation":    onOff,
 	"failmode":      {"wait", "continue", "panic"},
+}
+
+// openChoices are properties whose Choices are only common values; any
+// typed value (size, path, options) is accepted too.
+var openChoices = map[string]bool{
+	"quota": true, "refquota": true, "reservation": true, "refreservation": true,
+	"mountpoint": true, "sharenfs": true, "sharesmb": true, "keylocation": true,
+	"special_small_blocks": true,
+}
+
+func compressionChoices() []string {
+	c := []string{"on", "off", "lz4", "zstd", "gzip", "zle", "lzjb", "zstd-fast"}
+	for i := 1; i <= 19; i++ {
+		c = append(c, fmt.Sprintf("zstd-%d", i))
+	}
+	for _, n := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 500, 1000} {
+		c = append(c, fmt.Sprintf("zstd-fast-%d", n))
+	}
+	for i := 1; i <= 9; i++ {
+		c = append(c, fmt.Sprintf("gzip-%d", i))
+	}
+	return c
 }
 
 // poolSettable lists the zpool properties `zpool set` accepts on an
@@ -328,6 +359,7 @@ func parseGet(out string, editable func(name, value, source string) bool) []Prop
 			Source:   f[2],
 			Editable: editable(f[0], f[1], f[2]),
 			Choices:  choices[f[0]],
+			Open:     openChoices[f[0]],
 		})
 	}
 	return props

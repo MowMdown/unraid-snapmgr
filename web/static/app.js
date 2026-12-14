@@ -669,10 +669,12 @@ async function openPropertiesDialog({ kind, target, label }) {
     let input = el("input", { type: "text", class: "prop-edit-input", value: current });
     valueCell.innerHTML = "";
     if (p.choices && p.choices.length) {
-      // Dropdown of common values; "custom…" switches to free text.
+      // Fixed set: dropdown only. Open (sizes, paths): "custom…" switches
+      // to free text. The current value is always kept as an option.
       const opts = [...new Set([current, ...p.choices])];
       const sel = el("select", { class: "prop-edit-input" },
-        [...opts.map((c) => el("option", { value: c }, c === "" ? "(unset)" : c)), el("option", { value: "\u0000" }, "custom\u2026")]);
+        [...opts.map((c) => el("option", { value: c }, c === "" ? "(unset)" : c)),
+         p.open ? el("option", { value: "\u0000" }, "custom\u2026") : null]);
       sel.value = current;
       sel.onchange = () => {
         if (sel.value !== "\u0000") return;

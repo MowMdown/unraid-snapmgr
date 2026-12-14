@@ -414,7 +414,7 @@ var propTypes = []string{"subvol", "filesystem", "inode"}
 
 var propChoices = map[string][]string{
 	"ro":          {"true", "false"},
-	"compression": {"zstd", "zlib", "lzo", "none", ""},
+	"compression": {"", "zstd", "zlib", "lzo", "none"},
 }
 
 // ListProperties returns every property btrfs knows for absPath, across
