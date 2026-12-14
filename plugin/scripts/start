@@ -1,16 +1,13 @@
 #!/bin/bash
-# Apply settings: always stop, then start again if enabled.
+# (Re)start the web UI with the current settings.
 cfg="/boot/config/plugins/snapmgr/snapmgr.cfg"
 prog="/usr/local/emhttp/plugins/snapmgr/snapmgr"
 
-SERVICE="disable"
 PORT="7890"
 LAN="no"
 [ -f "$cfg" ] && source "$cfg"
 
 /usr/local/emhttp/plugins/snapmgr/scripts/stop
-
-[ "$SERVICE" = "enable" ] || exit 0
 
 # Only Unraid's page (through its login) can reach snapmgr, unless LAN
 # access is on.

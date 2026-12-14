@@ -35,6 +35,6 @@ curl_setopt_array($ch, [
 ]);
 if ($body !== "") curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
 $out = curl_exec($ch);
-if ($out === false) fail(502, "snapmgr isn't running (turn it on under Settings)");
+if ($out === false) fail(502, "snapmgr isn't running (it starts with the array; Apply under Settings starts it now)");
 http_response_code(curl_getinfo($ch, CURLINFO_RESPONSE_CODE) ?: 502);
 echo $out;

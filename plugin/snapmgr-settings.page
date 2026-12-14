@@ -3,7 +3,6 @@ Title="Settings"
 ---
 <?php
 $cfg     = parse_plugin_cfg("snapmgr");
-$service = $cfg['SERVICE'] ?? "disable";
 $port    = (isset($cfg['PORT']) && ctype_digit($cfg['PORT'])) ? $cfg['PORT'] : "7890";
 $lan     = $cfg['LAN'] ?? "no";
 $running = trim(shell_exec("pidof snapmgr") ?? "") !== "";
@@ -16,14 +15,6 @@ if (strpos($ip, ':') !== false) $ip = "[$ip]";
 <form markdown="1" name="snapmgr_settings" method="POST" action="/update.php" target="progressFrame">
 <input type="hidden" name="#file" value="snapmgr/snapmgr.cfg">
 <input type="hidden" name="#command" value="/usr/local/emhttp/plugins/snapmgr/scripts/start">
-
-_(Enable web UI)_:
-: <select name="SERVICE">
-  <?=mk_option($service, "disable", _("No"))?>
-  <?=mk_option($service, "enable", _("Yes"))?>
-  </select>
-
-> Schedules, replication and buddies keep working with the web UI off.
 
 _(Port)_:
 : <input type="number" name="PORT" min="1024" max="65535" class="narrow" value="<?=htmlspecialchars($port)?>" placeholder="7890">

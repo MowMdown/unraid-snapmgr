@@ -62,12 +62,11 @@ Install from **Plugins > Install Plugin** with:
 https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg
 ```
 
-Then go to **Utilities > Snapmgr > Settings**, set *Enable web UI* to Yes
-and hit Apply. The UI is under **Utilities > Snapmgr > Snapshots**, behind
-the Unraid login. *LAN access on this port* also opens it at
-`http://<server>:7890` with no login. The web UI starts with the array and
-stops when the array stops; schedules, replication and buddies don't need
-it.
+The web UI runs whenever the array is started; it is under
+**Utilities > Snapmgr > Snapshots**, behind the Unraid login. Port and LAN
+access are under **Utilities > Snapmgr > Settings**. *LAN access on this port* also opens it at
+`http://<server>:7890` with no login. Schedules, replication and buddies don't need
+the web UI.
 
 Release a new version: commit, then `./build.sh` (needs `gh` logged in).
 `./build.sh --local` only builds the package.
