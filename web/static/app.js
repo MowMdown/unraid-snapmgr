@@ -169,6 +169,9 @@ function renderBtrfsSubvolumes(fs, subs) {
   const toolbar = el("div", { class: "toolbar" }, [
     el("h1", {}, fs.label || fs.mountpoint),
                      el("div", { class: "spacer" }),
+                     el("button", { class: "btn", onclick: () => openPropertiesDialog({
+                       kind: "btrfs", target: fs.mountpoint, label: fs.mountpoint,
+                     }) }, "Filesystem properties"),
                      el("button", { class: "btn", onclick: () => openBtrfsCreateSubvolumeDialog(fs) }, "+ New subvolume"),
   ]);
   content.appendChild(toolbar);
@@ -328,6 +331,9 @@ function renderZfsDatasets(pool) {
   const toolbar = el("div", { class: "toolbar" }, [
     el("h1", {}, pool.name),
                      el("div", { class: "spacer" }),
+                     el("button", { class: "btn", onclick: () => openPropertiesDialog({
+                       kind: "zpool", target: pool.name, label: `pool ${pool.name}`,
+                     }) }, "Pool properties"),
                      el("button", { class: "btn", onclick: () => openZfsCreateDatasetDialog(pool) }, "+ New dataset"),
                      el("button", { class: "btn primary", onclick: () => openZfsSnapshotDialog(null) }, "+ New snapshot"),
   ]);
@@ -567,9 +573,9 @@ async function openPropertiesDialog({ kind, target, label }) {
 
   let props = [];
   async function reload() {
-    props = kind === "btrfs"
-    ? await api(`/api/btrfs/properties?path=${encodeURIComponent(target)}`)
-    : await api(`/api/zfs/properties?name=${encodeURIComponent(target)}`);
+    props = kind === "btrfs" ? await api(`/api/btrfs/properties?path=${encodeURIComponent(target)}`)
+      : kind === "zpool" ? await api(`/api/zfs/pool-properties?pool=${encodeURIComponent(target)}`)
+      : await api(`/api/zfs/properties?name=${encodeURIComponent(target)}`);
     render();
   }
 
@@ -591,7 +597,7 @@ async function openPropertiesDialog({ kind, target, label }) {
     const row = el("div", { class: "prop-row" }, [
       el("div", { class: "prop-name" }, [
         p.name,
-         p.description ? el("span", { class: "desc" }, p.description) : null,
+         p.description ? el("span", { class: "desc" }, `${p.description} (${p.type})`) : null,
       ]),
       el("div", { class: "prop-value" }, p.value || "\u2013"),
                    el("div", { class: "prop-actions" }),
@@ -599,7 +605,7 @@ async function openPropertiesDialog({ kind, target, label }) {
     // zfs rows get a third column's worth of context (source); btrfs rows
     // don't have the concept, so we fold it into the value column via CSS
     // grid instead of adding an empty column everywhere.
-    if (kind === "zfs") {
+    if (kind !== "btrfs") {
       row.children[1].appendChild(el("span", { class: "prop-source" }, ` (${p.source})`));
     }
     const actions = row.querySelector(".prop-actions");
@@ -619,16 +625,36 @@ async function openPropertiesDialog({ kind, target, label }) {
 
   function startEdit(row, p) {
     const valueCell = row.children[1];
-    const input = el("input", { type: "text", class: "prop-edit-input", value: p.value });
+    const current = p.value === "-" ? "" : p.value;
+    let input = el("input", { type: "text", class: "prop-edit-input", value: current });
     valueCell.innerHTML = "";
-    valueCell.appendChild(input);
-    input.focus();
+    if (p.choices && p.choices.length) {
+      // Dropdown of common values; "custom…" switches to free text.
+      const opts = [...new Set([current, ...p.choices])];
+      const sel = el("select", { class: "prop-edit-input" },
+        [...opts.map((c) => el("option", { value: c }, c === "" ? "(unset)" : c)), el("option", { value: "\u0000" }, "custom\u2026")]);
+      sel.value = current;
+      sel.onchange = () => {
+        if (sel.value !== "\u0000") return;
+        sel.replaceWith(input);
+        input.focus();
+      };
+      valueCell.appendChild(sel);
+      const textInput = input;
+      input = { get value() { return sel.isConnected ? sel.value : textInput.value; } };
+      sel.focus();
+    } else {
+      valueCell.appendChild(input);
+      input.focus();
+    }
     const actions = row.querySelector(".prop-actions");
     actions.innerHTML = "";
     actions.appendChild(el("button", { class: "btn small primary", onclick: async () => {
       try {
         if (kind === "btrfs") {
-          await api("/api/btrfs/properties", { method: "POST", body: JSON.stringify({ path: target, name: p.name, value: input.value }) });
+          await api("/api/btrfs/properties", { method: "POST", body: JSON.stringify({ path: target, type: p.type, name: p.name, value: input.value }) });
+        } else if (kind === "zpool") {
+          await api("/api/zfs/pool-properties", { method: "POST", body: JSON.stringify({ pool: target, property: p.name, value: input.value }) });
         } else {
           await api("/api/zfs/properties", { method: "POST", body: JSON.stringify({ name: target, property: p.name, value: input.value }) });
         }

@@ -42,6 +42,8 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/zfs/properties", handleZfsGetProperties)
 	mux.HandleFunc("POST /api/zfs/properties", handleZfsSetProperty)
 	mux.HandleFunc("POST /api/zfs/properties/inherit", handleZfsInheritProperty)
+	mux.HandleFunc("GET /api/zfs/pool-properties", handleZfsGetPoolProperties)
+	mux.HandleFunc("POST /api/zfs/pool-properties", handleZfsSetPoolProperty)
 
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -196,6 +198,7 @@ func handleBtrfsGetProperties(w http.ResponseWriter, r *http.Request) {
 
 type btrfsSetPropertyRequest struct {
 	Path  string `json:"path"`
+	Type  string `json:"type"`
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
@@ -206,11 +209,11 @@ func handleBtrfsSetProperty(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.Path == "" || req.Name == "" {
-		writeError(w, http.StatusBadRequest, errors.New("path and name are required"))
+	if req.Path == "" || req.Type == "" || req.Name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("path, type and name are required"))
 		return
 	}
-	if err := btrfs.SetProperty(req.Path, req.Name, req.Value); err != nil {
+	if err := btrfs.SetProperty(req.Path, req.Type, req.Name, req.Value); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -532,4 +535,41 @@ func handleZfsRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "renamed"})
+}
+
+func handleZfsGetPoolProperties(w http.ResponseWriter, r *http.Request) {
+	pool := r.URL.Query().Get("pool")
+	if pool == "" {
+		writeError(w, http.StatusBadRequest, errors.New("missing pool query param"))
+		return
+	}
+	props, err := zfs.GetPoolProperties(pool)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, props)
+}
+
+type zfsSetPoolPropertyRequest struct {
+	Pool     string `json:"pool"`
+	Property string `json:"property"`
+	Value    string `json:"value"`
+}
+
+func handleZfsSetPoolProperty(w http.ResponseWriter, r *http.Request) {
+	var req zfsSetPoolPropertyRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Pool == "" || req.Property == "" {
+		writeError(w, http.StatusBadRequest, errors.New("pool and property are required"))
+		return
+	}
+	if err := zfs.SetPoolProperty(req.Pool, req.Property, req.Value); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "property set"})
 }

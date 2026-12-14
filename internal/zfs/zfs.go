@@ -234,30 +234,85 @@ func RenameDataset(oldName, newName string) error {
 	return err
 }
 
-// Property describes one zfs property as reported by `zfs get`.
+// Property describes one zfs dataset or pool property.
 type Property struct {
 	Name   string `json:"name"`
 	Value  string `json:"value"`
 	Source string `json:"source"`
-	// Editable mirrors zfs's own notion of settability: it's true unless
-	// Source is "-", which per zfs(8) means the property is read-only or
-	// not applicable to this object (e.g. "used", "creation", "type").
-	Editable bool `json:"editable"`
+	// Editable is false for read-only stats and for properties zfs only
+	// accepts at creation time.
+	Editable bool     `json:"editable"`
+	Choices  []string `json:"choices,omitempty"`
 }
 
-// GetProperties returns every property zfs reports for name (dataset,
-// snapshot, or volume), both the built-in ones (compression, quota,
-// atime, ...) and any custom user properties.
-func GetProperties(name string) ([]Property, error) {
-	out, err := run("zfs", "get", "-Hp", "-o", "property,value,source", "all", name)
-	if err != nil {
-		return nil, err
-	}
+var onOff = []string{"on", "off"}
+
+// choices are suggested values for common properties; any value can still
+// be typed in.
+var choices = map[string][]string{
+	"compression":        {"on", "off", "lz4", "zstd", "zstd-fast", "gzip", "zle", "lzjb"},
+	"atime":              onOff,
+	"relatime":           onOff,
+	"readonly":           onOff,
+	"exec":               onOff,
+	"setuid":             onOff,
+	"devices":            onOff,
+	"overlay":            onOff,
+	"vscan":              onOff,
+	"nbmand":             onOff,
+	"zoned":              onOff,
+	"sync":               {"standard", "always", "disabled"},
+	"xattr":              {"sa", "on", "off", "dir"},
+	"acltype":            {"off", "posix", "nfsv4"},
+	"aclinherit":         {"discard", "noallow", "restricted", "passthrough", "passthrough-x"},
+	"aclmode":            {"discard", "groupmask", "passthrough", "restricted"},
+	"recordsize":         {"4K", "8K", "16K", "32K", "64K", "128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"},
+	"logbias":            {"latency", "throughput"},
+	"primarycache":       {"all", "metadata", "none"},
+	"secondarycache":     {"all", "metadata", "none"},
+	"dedup":              {"off", "on", "verify", "sha256", "sha512", "skein", "blake3"},
+	"checksum":           {"on", "off", "fletcher4", "sha256", "sha512", "skein", "edonr", "blake3"},
+	"snapdir":            {"hidden", "visible", "disabled"},
+	"canmount":           {"on", "off", "noauto"},
+	"redundant_metadata": {"all", "most", "some", "none"},
+	"dnodesize":          {"legacy", "auto", "1k", "2k", "4k", "8k", "16k"},
+	"copies":             {"1", "2", "3"},
+	"quota":              {"none"},
+	"refquota":           {"none"},
+	"reservation":        {"none"},
+	"refreservation":     {"none", "auto"},
+	"mountpoint":         {"none", "legacy"},
+	"direct":             {"disabled", "standard", "always"},
+	"sharenfs":           onOff,
+	"sharesmb":           onOff,
+	// pool
+	"autoexpand":    onOff,
+	"autoreplace":   onOff,
+	"autotrim":      onOff,
+	"listsnapshots": onOff,
+	"multihost":     onOff,
+	"delegation":    onOff,
+	"failmode":      {"wait", "continue", "panic"},
+}
+
+// poolSettable lists the zpool properties `zpool set` accepts on an
+// existing pool (plus feature@... while still disabled).
+var poolSettable = map[string]bool{
+	"autoexpand": true, "autoreplace": true, "autotrim": true, "bootfs": true,
+	"cachefile": true, "comment": true, "compatibility": true, "dedup_table_quota": true,
+	"delegation": true, "failmode": true, "listsnapshots": true, "multihost": true,
+}
+
+// createOnly lists dataset properties zfs only accepts at creation time.
+var createOnly = map[string]bool{
+	"encryption": true, "keyformat": true, "pbkdf2iters": true, "casesensitivity": true,
+	"normalization": true, "utf8only": true, "volblocksize": true,
+}
+
+// parseGet reads `zfs get`/`zpool get -H -o property,value,source` output.
+func parseGet(out string, editable func(name, value, source string) bool) []Property {
 	var props []Property
 	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-		if line == "" {
-			continue
-		}
 		f := strings.Split(line, "\t")
 		if len(f) < 3 {
 			continue
@@ -266,10 +321,48 @@ func GetProperties(name string) ([]Property, error) {
 			Name:     f[0],
 			Value:    f[1],
 			Source:   f[2],
-			Editable: f[2] != "-",
+			Editable: editable(f[0], f[1], f[2]),
+			Choices:  choices[f[0]],
 		})
 	}
+	return props
+}
+
+// GetProperties returns every property zfs reports for name (dataset,
+// snapshot, or volume), built-in and user properties alike. Values are
+// human-readable (10G, none), the form `zfs set` takes back.
+func GetProperties(name string) ([]Property, error) {
+	out, err := run("zfs", "get", "-H", "-o", "property,value,source", "all", name)
+	if err != nil {
+		return nil, err
+	}
+	return parseGet(out, func(name, _, source string) bool { return source != "-" && !createOnly[name] }), nil
+}
+
+// GetPoolProperties returns every property of a pool, including features.
+func GetPoolProperties(pool string) ([]Property, error) {
+	out, err := run("zpool", "get", "-H", "-o", "property,value,source", "all", pool)
+	if err != nil {
+		return nil, err
+	}
+	props := parseGet(out, func(name, value, _ string) bool {
+		if strings.HasPrefix(name, "feature@") {
+			return value == "disabled"
+		}
+		return poolSettable[name]
+	})
+	for i := range props {
+		if strings.HasPrefix(props[i].Name, "feature@") && props[i].Editable {
+			props[i].Choices = []string{"enabled"}
+		}
+	}
 	return props, nil
+}
+
+// SetPoolProperty runs `zpool set property=value pool`.
+func SetPoolProperty(pool, property, value string) error {
+	_, err := run("zpool", "set", fmt.Sprintf("%s=%s", property, value), pool)
+	return err
 }
 
 // SetProperty sets a single property on a dataset/snapshot/volume, e.g.

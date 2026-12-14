@@ -1,55 +1,62 @@
 <?xml version="1.0" standalone="yes"?>
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
-<!ENTITY author    "MowMdown">
-<!ENTITY version   "2026.07.03">
-<!ENTITY md5       "2a9d93ac34e335f9997e58e4fc30a099">
-<!ENTITY launch    "Utilities/SnapMgr">
-<!ENTITY pluginURL "https://git.plexraid.stream/mowmdown/unraid-snapmgr/raw/branch/main/snapmgr.plg">
+<!ENTITY author    "mowmdown">
+<!ENTITY version   "2026.12.14">
+<!ENTITY md5       "bad4fbf8b8756cf29e96e9848eddc5c7">
+<!ENTITY launch    "Settings/snapmgr">
+<!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
+<!ENTITY emhttp    "/usr/local/emhttp/plugins/&name;">
 ]>
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" support="&gitURL;/issues" icon="camera" min="6.12.0">
 
-    <CHANGELOG>
-        - Add License
-    </CHANGELOG>
+<CHANGES>
+###&version;
+- Crop icon to content and shrink to 256px
+- Fix btrfs paths, rework plugin page, drop token, release to GitHub
+- Import existing snapmgr source
+</CHANGES>
 
-    <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
-        <URL>https://git.plexraid.stream/mowmdown/unraid-snapmgr/releases/download/&version;/&name;-&version;.tgz</URL>
-        <MD5>&md5;</MD5>
-    </FILE>
+<FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
+<URL>&gitURL;/releases/download/&version;/&name;-&version;.tgz</URL>
+<MD5>&md5;</MD5>
+</FILE>
 
-    <FILE Run="/bin/bash">
-        <INLINE>
-            # Extract the package
-            mkdir -p /usr/local/emhttp/plugins/&name;/
-            tar -C /usr/local/emhttp/plugins/&name;/ -xf /boot/config/plugins/&name;/&name;-&version;.tgz
+<FILE Run="/bin/bash">
+<INLINE>
+# Stop a running copy before replacing it (upgrade).
+[ -x &emhttp;/scripts/stop ] &amp;&amp; &emhttp;/scripts/stop
 
-            # Ensure binary and scripts are executable
-            chmod +x /usr/local/emhttp/plugins/&name;/snapmgr
-            chmod +x /usr/local/emhttp/plugins/&name;/scripts/*
+rm -rf &emhttp;
+mkdir -p &emhttp;
+tar -C &emhttp; -xzf /boot/config/plugins/&name;/&name;-&version;.tgz
+chmod +x &emhttp;/snapmgr &emhttp;/scripts/* &emhttp;/event/*
 
-            # Create event symlinks for auto-start/stop
-            mkdir -p /usr/local/emhttp/plugins/&name;/event
-            ln -sf /usr/local/emhttp/plugins/&name;/scripts/start /usr/local/emhttp/plugins/&name;/event/started
-            ln -sf /usr/local/emhttp/plugins/&name;/scripts/stop /usr/local/emhttp/plugins/&name;/event/stopping
+# Remove older packages.
+find /boot/config/plugins/&name; -name '&name;-*.tgz' ! -name '&name;-&version;.tgz' -delete
 
-            # Create default config if it doesn't exist
-            if [ ! -f /boot/config/plugins/&name;/&name;.cfg ]; then
-            echo 'SERVICE="disable"' > /boot/config/plugins/&name;/&name;.cfg
-            echo 'PORT="7890"' >> /boot/config/plugins/&name;/&name;.cfg
-            echo 'SNAPMGR_TOKEN=""' >> /boot/config/plugins/&name;/&name;.cfg
-            fi
+if [ ! -f /boot/config/plugins/&name;/&name;.cfg ]; then
+  printf 'SERVICE="disable"\nPORT="7890"\n' > /boot/config/plugins/&name;/&name;.cfg
+fi
 
-            echo "---SnapMgr Installed---"
-        </INLINE>
-    </FILE>
+# Start now if enabled and the array is already up; otherwise the
+# "started" event does it.
+if grep -q 'mdState="STARTED"' /var/local/emhttp/var.ini 2>/dev/null; then
+  &emhttp;/scripts/start
+fi
 
-    <FILE Run="/bin/bash">
-        <REMOVE>
-            <INLINE>
-                rm -rf /usr/local/emhttp/plugins/&name;
-                rm -f /boot/config/plugins/&name;/&name;-*.tgz
-            </INLINE>
-        </REMOVE>
-    </FILE>
+echo "snapmgr &version; installed"
+</INLINE>
+</FILE>
+
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+&emhttp;/scripts/stop
+rm -rf &emhttp;
+rm -f /boot/config/plugins/&name;/&name;-*.tgz
+rm -f /var/log/snapmgr.log
+echo "snapmgr removed (settings kept in /boot/config/plugins/&name;)"
+</INLINE>
+</FILE>
 </PLUGIN>

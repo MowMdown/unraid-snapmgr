@@ -365,47 +365,63 @@ func SetDefaultSubvolume(mountpoint string, id int) error {
 	return err
 }
 
-// Property describes one btrfs property applicable to a subvolume: its
-// name, a human-readable description (from `property list`), and its
-// current value (from `property get`, best-effort -- left blank if the
-// property isn't applicable/set on this particular object).
+// Property is one btrfs property of a path. Type is the btrfs object type
+// it belongs to: "subvol" (ro), "filesystem" (label) or "inode"
+// (compression). The same path can carry properties of several types.
 type Property struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Value       string `json:"value"`
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Description string   `json:"description"`
+	Value       string   `json:"value"`
+	Choices     []string `json:"choices,omitempty"`
 }
 
-// ListProperties returns every property applicable to absPath (typically
-// "ro" and "compression" for a plain subvolume, plus "label" for the
-// filesystem's top-level subvolume) along with its current value.
+var propTypes = []string{"subvol", "filesystem", "inode"}
+
+var propChoices = map[string][]string{
+	"ro":          {"true", "false"},
+	"compression": {"zstd", "zlib", "lzo", "none", ""},
+}
+
+// ListProperties returns every property btrfs knows for absPath, across
+// all object types that apply to it.
 func ListProperties(absPath string) ([]Property, error) {
-	out, err := runBtrfs("property", "list", absPath)
-	if err != nil {
-		return nil, err
-	}
 	var props []Property
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	var firstErr error
+	for _, t := range propTypes {
+		out, err := runBtrfs("property", "list", "-t", t, absPath)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue // type doesn't apply to this path
 		}
-		fields := strings.Fields(line)
-		name := fields[0]
-		desc := ""
-		if len(fields) > 1 {
-			desc = strings.Join(fields[1:], " ")
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			name := fields[0]
+			// Unset values (e.g. no compression) print nothing.
+			value, _ := GetProperty(absPath, t, name)
+			props = append(props, Property{
+				Name:        name,
+				Type:        t,
+				Description: strings.Join(fields[1:], " "),
+				Value:       value,
+				Choices:     propChoices[name],
+			})
 		}
-		// Best-effort: if get fails (e.g. property genuinely unset), leave
-		// value blank rather than failing the whole listing.
-		value, _ := GetProperty(absPath, name)
-		props = append(props, Property{Name: name, Description: desc, Value: value})
+	}
+	if props == nil && firstErr != nil {
+		return nil, firstErr
 	}
 	return props, nil
 }
 
-// GetProperty returns the current value of a single named property.
-func GetProperty(absPath, name string) (string, error) {
-	out, err := runBtrfs("property", "get", absPath, name)
+// GetProperty returns the current value of one property of type t.
+func GetProperty(absPath, t, name string) (string, error) {
+	out, err := runBtrfs("property", "get", "-t", t, absPath, name)
 	if err != nil {
 		return "", err
 	}
@@ -416,9 +432,9 @@ func GetProperty(absPath, name string) (string, error) {
 	return line, nil
 }
 
-// SetProperty sets a named property on a subvolume, e.g.
-// SetProperty(path, "ro", "true") or SetProperty(path, "compression", "zstd").
-func SetProperty(absPath, name, value string) error {
-	_, err := runBtrfs("property", "set", absPath, name, value)
+// SetProperty sets one property of type t, e.g. ("subvol", "ro", "true").
+// An empty value clears it (e.g. compression back to the mount default).
+func SetProperty(absPath, t, name, value string) error {
+	_, err := runBtrfs("property", "set", "-t", t, absPath, name, value)
 	return err
 }
