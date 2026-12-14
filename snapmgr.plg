@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14l">
-<!ENTITY md5       "8b408fd09cae86014ff5b81689bc696a">
+<!ENTITY version   "2026.12.14m">
+<!ENTITY md5       "72bfb975214c4055c1073adfe4f0444a">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,8 +13,9 @@
 
 <CHANGES>
 ###&version;
-- Replication: send every snapshot from the newest run
-- Schedules: clearer keep summary (4×15min ... 3mo)
+- Buddies tab: delete snapshots or whole backups at a buddy
+- Replication: send every kept snapshot, not just the newest
+- Buddies tab: browse what each buddy stores for you
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
