@@ -111,8 +111,14 @@ func (c Client) sshCommand() string {
 
 // Rsync copies the folder src (a read-only snapshot) to name/snap in store
 // on the buddy. prev, if set, is the buddy's previous copy for hardlinks.
-func (c Client) Rsync(store, name, snap, prev, src string) error {
+// exclude lists folders (relative to src) to leave out: nested sources
+// that are sent on their own. Excluded paths are also kept on the far
+// side, so a parent's copy never wipes a child's.
+func (c Client) Rsync(store, name, snap, prev, src string, exclude []string) error {
 	args := []string{"-aHAX", "--numeric-ids", "--delete", "--partial", "-e", c.sshCommand()}
+	for _, e := range exclude {
+		args = append(args, "--exclude=/"+strings.Trim(e, "/")+"/")
+	}
 	if store == "folder" {
 		if prev != "" {
 			args = append(args, "--link-dest=../"+prev)

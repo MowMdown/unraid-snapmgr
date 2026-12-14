@@ -45,6 +45,9 @@ type Subvolume struct {
 	// (e.g. /mnt/cache/appdata); empty if it isn't under any of them.
 	VisiblePath string `json:"visiblePath"`
 	IsSnapshot  bool   `json:"isSnapshot"`
+	// Received is set on subvolumes made by `btrfs receive` (backups
+	// from elsewhere, e.g. a buddy's snapshots).
+	Received bool `json:"received"`
 }
 
 // runBtrfs executes the btrfs CLI and returns stdout, or a descriptive error
@@ -302,7 +305,8 @@ func parseSubvolumeLine(line string) (Subvolume, error) {
 			v, _ := next()
 			sv.UUID = v
 		case "ruuid", "received_uuid":
-			_, _ = next()
+			v, _ := next()
+			sv.Received = v != "" && v != "-"
 		case "path":
 			sv.Path = strings.Join(fields[i:], " ")
 			i = len(fields)

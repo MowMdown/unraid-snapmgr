@@ -25,12 +25,13 @@ import (
 //	snapmgr destroy <store> <name> <snap>
 //	rsync --server … . snapmgr/<store>/<name>/<snap>     file-level copy
 //
+// <name> is a path like "recon/test" or "cache/appdata", see RemoteName.
+//
 // <store> is where it lands on this server: "zfs" (dataset), "btrfs"
 // (folder on btrfs) or "folder" (any filesystem, hardlink copies). <name>
 // is the sender's RemoteName for a source; everything for buddy B lives
 // under B's own location/<name>. Only autosnap_* snapshots can be made or removed.
 
-var remoteNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
 var autosnapRe = regexp.MustCompile(`^autosnap_\d{4}-\d\d-\d\d_\d\d[-:]\d\d[-:]\d\d_(frequent|hourly|daily|weekly|monthly|yearly)$`)
 
 const incomplete = ".incomplete"
@@ -111,7 +112,7 @@ func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer
 		return err
 	}
 	rname := args[1]
-	if !remoteNameRe.MatchString(rname) {
+	if !ValidRemoteName(rname) {
 		return fmt.Errorf("bad name %q", rname)
 	}
 	snapArg := func(i int) (string, error) {
@@ -252,7 +253,11 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 	}
 	// Last arg: snapmgr/<store>/<name>/<snap>
 	p := strings.Split(args[len(args)-1], "/")
-	if len(p) != 4 || p[0] != "snapmgr" || !remoteNameRe.MatchString(p[2]) || !autosnapRe.MatchString(p[3]) {
+	if len(p) < 4 || p[0] != "snapmgr" || !autosnapRe.MatchString(p[len(p)-1]) {
+		return errors.New("bad rsync destination")
+	}
+	rname := strings.Join(p[2:len(p)-1], "/")
+	if !ValidRemoteName(rname) {
 		return errors.New("bad rsync destination")
 	}
 	sp, err := spaceFor(s, b, p[1])
@@ -280,7 +285,7 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 	if err := checkQuota(s, b); err != nil {
 		return err
 	}
-	dest, err := sp.rsyncDest(p[2], p[3])
+	dest, err := sp.rsyncDest(rname, p[len(p)-1])
 	if err != nil {
 		return err
 	}
@@ -401,7 +406,25 @@ func (z zfsSpace) recv(name, snap, base string, stream io.Reader) error {
 	if base != "" {
 		args = append(args, "-F")
 	}
+	if err := z.ensureParent(name); err != nil {
+		return err
+	}
 	_, err := run(stream, "zfs", append(args, z.base+"/"+name)...)
+	return err
+}
+
+// ensureParent creates the datasets above name (e.g. base/recon for
+// recon/test) as unmounted containers.
+func (z zfsSpace) ensureParent(name string) error {
+	i := strings.LastIndexByte(name, '/')
+	if i < 0 {
+		return nil
+	}
+	parent := z.base + "/" + name[:i]
+	if _, err := run(nil, "zfs", "list", "-H", "-o", "name", parent); err == nil {
+		return nil
+	}
+	_, err := run(nil, "zfs", "create", "-p", "-o", "canmount=off", parent)
 	return err
 }
 
@@ -411,6 +434,9 @@ func (z zfsSpace) rsyncDest(name, snap string) (string, error) {
 	}
 	ds := z.base + "/" + name
 	if _, err := run(nil, "zfs", "list", "-H", "-o", "name", ds); err != nil {
+		if err := z.ensureParent(name); err != nil {
+			return "", err
+		}
 		if _, err := run(nil, "zfs", "create", ds); err != nil {
 			return "", err
 		}
@@ -452,7 +478,9 @@ type btrfsSpace struct {
 	base string // the buddy's folder
 }
 
-const liveDir = "live"
+// A dot name can't clash with a source name (those start with a letter
+// or digit) or a snapshot.
+const liveDir = ".live"
 
 func (b btrfsSpace) list(name string) (bool, []string, error) {
 	snaps, err := listDirs(filepath.Join(b.base, name))
@@ -564,7 +592,8 @@ func listDirs(dir string) ([]string, error) {
 	var out []string
 	for _, e := range entries {
 		n := e.Name()
-		if e.IsDir() && n != liveDir && !strings.HasSuffix(n, incomplete) {
+		// Only snapshots: nested sources (recon/test/sub) live here too.
+		if e.IsDir() && autosnapRe.MatchString(n) {
 			out = append(out, n)
 		}
 	}

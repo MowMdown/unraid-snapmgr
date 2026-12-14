@@ -72,9 +72,21 @@ func TestServeRejects(t *testing.T) {
 }
 
 func TestRemoteName(t *testing.T) {
-	for in, want := range map[string]string{"cache/appdata": "cache_appdata", "recon/@snapshots": "recon__snapshots", "../x": "x"} {
-		if got := RemoteName(in); got != want {
+	for in, want := range map[string]string{
+		"cache/appdata": "cache/appdata", "recon/test": "recon/test", "recon/@snapshots": "recon/snapshots",
+		"../x": "x", "/a//b/": "a/b", "recon/autosnap_x": "recon/autosnap-x", "": "root", "cache/my dir": "cache/my_dir",
+	} {
+		got := RemoteName(in)
+		if got != want {
 			t.Errorf("RemoteName(%q) = %q, want %q", in, got, want)
+		}
+		if !ValidRemoteName(got) {
+			t.Errorf("ValidRemoteName(%q) = false", got)
+		}
+	}
+	for _, bad := range []string{"", "a/../b", "../a", "a//b", "/a", "a/", "a/.live", "a/autosnap_x", "a b"} {
+		if ValidRemoteName(bad) {
+			t.Errorf("ValidRemoteName(%q) = true", bad)
 		}
 	}
 }

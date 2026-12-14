@@ -176,23 +176,55 @@ func Save(path string, s Settings) error {
 	return os.Rename(tmp, path)
 }
 
-// RemoteName turns a source (zfs dataset, or btrfs mount + path) into the
-// single safe name it gets on a buddy, e.g. "cache/appdata" ->
-// "cache_appdata".
+// RemoteName turns a source (zfs dataset, or btrfs pool/disk name + path)
+// into the path it gets on a buddy, keeping its layout: "cache/appdata"
+// stays "cache/appdata", "recon/@snaps" becomes "recon/snaps". Each part
+// is reduced to safe characters and can't look like a snapshot.
 func RemoteName(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
-		if !ok {
-			b[i] = '_'
+	var parts []string
+	for _, p := range strings.Split(s, "/") {
+		b := []byte(p)
+		for i, c := range b {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+				b[i] = '_'
+			}
 		}
+		p = strings.TrimLeft(string(b), "._-")
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "autosnap_") {
+			p = "autosnap-" + p[len("autosnap_"):]
+		}
+		if len(p) > 100 {
+			p = p[:100]
+		}
+		parts = append(parts, p)
 	}
-	out := strings.TrimLeft(string(b), "._-")
-	if out == "" {
+	if len(parts) > 16 {
+		parts = parts[:16]
+	}
+	if len(parts) == 0 {
 		return "root"
 	}
-	if len(out) > 200 {
-		out = out[:200]
-	}
-	return out
+	return strings.Join(parts, "/")
 }
+
+// ValidRemoteName reports whether name is a path RemoteName could make.
+func ValidRemoteName(name string) bool {
+	if len(name) > 1700 {
+		return false
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) > 16 {
+		return false
+	}
+	for _, p := range parts {
+		if !remotePartRe.MatchString(p) || strings.HasPrefix(p, "autosnap_") {
+			return false
+		}
+	}
+	return true
+}
+
+var remotePartRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -85,9 +87,33 @@ type target struct {
 	Label   string `json:"label"`
 }
 
+// dockerID matches the 64-hex layer names Docker's btrfs/zfs drivers use.
+var dockerID = regexp.MustCompile(`^[0-9a-f]{64}(-init)?$`)
+
+// handleAutosnapTargets lists what can get a schedule: the user's own
+// subvolumes and datasets. Left out: snapshots (taken or received),
+// .snapshots, buddies' backups stored here, and Docker's layers.
 func handleAutosnapTargets(w http.ResponseWriter, r *http.Request) {
 	out := []target{}
 	var errs []string
+	var buddyDirs, buddyDatasets []string
+	if s, err := buddy.Load(SettingsFile()); err == nil {
+		for _, b := range s.Receive.Buddies {
+			if loc := strings.TrimRight(b.Location, "/"); strings.HasPrefix(loc, "/") {
+				buddyDirs = append(buddyDirs, loc)
+			} else if loc != "" {
+				buddyDatasets = append(buddyDatasets, loc)
+			}
+		}
+	}
+	under := func(p string, roots []string) bool {
+		for _, r := range roots {
+			if p == r || strings.HasPrefix(p, r+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	if fss, err := btrfs.ListFilesystems(); err == nil {
 		for _, fs := range fss {
 			// Skip Unraid's loop images (docker.img, libvirt.img): their
@@ -101,7 +127,9 @@ func handleAutosnapTargets(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for _, sv := range subs {
-				if sv.IsSnapshot || sv.Path == btrfs.SnapshotDir || strings.HasPrefix(sv.Path, btrfs.SnapshotDir+"/") {
+				if sv.IsSnapshot || sv.Received || sv.Path == btrfs.SnapshotDir || strings.HasPrefix(sv.Path, btrfs.SnapshotDir+"/") ||
+					dockerID.MatchString(filepath.Base(sv.Path)) || strings.Contains("/"+sv.Path+"/", "/btrfs/subvolumes/") ||
+					under(filepath.Join(fs.Mountpoint, sv.Path), buddyDirs) || (sv.VisiblePath != "" && under(sv.VisiblePath, buddyDirs)) {
 					continue
 				}
 				out = append(out, target{Kind: "btrfs", Mount: fs.Mountpoint, Path: sv.Path,
@@ -111,6 +139,9 @@ func handleAutosnapTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	if dss, err := zfs.ListDatasets(); err == nil {
 		for _, ds := range dss {
+			if dockerID.MatchString(filepath.Base(ds.Name)) || under(ds.Name, buddyDatasets) || under(ds.Mountpoint, buddyDirs) {
+				continue
+			}
 			out = append(out, target{Kind: "zfs", Dataset: ds.Name, Label: ds.Name})
 		}
 	}

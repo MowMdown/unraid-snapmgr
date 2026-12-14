@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"snapmgr/internal/btrfs"
 	"snapmgr/internal/buddy"
 )
 
@@ -126,7 +127,7 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 		if !remote {
 			return localTarget(j, suffix)
 		}
-		return buddyTarget{c: c, mode: mode, name: buddy.RemoteName(j.Kind + "/" + src)}
+		return buddyTarget{c: c, mode: mode, name: buddy.RemoteName(src)}
 	}
 
 	if j.Kind == "zfs" {
@@ -159,7 +160,7 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 				mp = strings.TrimSpace(mp)
 				err = rsyncAll(j, parseSnaps(names), t.(buddyTarget), opt, func(snap string) string {
 					return filepath.Join(mp, ".zfs", "snapshot", snap)
-				})
+				}, zfsChildren(ds))
 				if err != nil {
 					return base, fmt.Errorf("%s: %w", ds, err)
 				}
@@ -198,7 +199,7 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 	if mode.Rsync {
 		return "", rsyncAll(j, parseSnaps(names), t.(buddyTarget), opt, func(snap string) string {
 			return filepath.Join(dir, snap)
-		})
+		}, btrfsChildren(j))
 	}
 	return sendAll(j, parseSnaps(names), t, opt, func(snap, parent string) *exec.Cmd {
 		if parent == "" {
@@ -211,7 +212,7 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 // rsyncAll copies the newest source snapshot to the buddy (if it doesn't
 // have it yet) and names it there like the source (all names taken at
 // that moment, e.g. _daily and _weekly). The buddy keeps history itself.
-func rsyncAll(j Job, src []Snap, t buddyTarget, opt Options, path func(snap string) string) error {
+func rsyncAll(j Job, src []Snap, t buddyTarget, opt Options, path func(snap string) string, exclude []string) error {
 	if len(src) == 0 {
 		return nil
 	}
@@ -238,7 +239,7 @@ func rsyncAll(j Job, src []Snap, t buddyTarget, opt Options, path func(snap stri
 		}
 		log.Printf("%s: rsync %s -> %s (%s)", j.Name(), names[0], t.label(), t.mode)
 		if !opt.DryRun {
-			if err := t.c.Rsync(t.mode.Store, t.name, names[0], prev, path(names[0])); err != nil {
+			if err := t.c.Rsync(t.mode.Store, t.name, names[0], prev, path(names[0]), exclude); err != nil {
 				return err
 			}
 			if err := t.c.Commit(t.mode.Store, t.name, names...); err != nil {
@@ -332,4 +333,36 @@ func newestCommon(src, dst []Snap) string {
 		}
 	}
 	return ""
+}
+
+// zfsChildren returns ds's child datasets as paths relative to it. In a
+// snapshot they show as empty folders; rsync copies leave them out.
+func zfsChildren(ds string) []string {
+	out, err := run("zfs", "list", "-H", "-o", "name", "-r", "-t", "filesystem", ds)
+	if err != nil {
+		return nil
+	}
+	var rel []string
+	for _, n := range strings.Fields(out) {
+		if strings.HasPrefix(n, ds+"/") {
+			rel = append(rel, strings.TrimPrefix(n, ds+"/"))
+		}
+	}
+	return rel
+}
+
+// btrfsChildren returns the subvolumes inside job j's subvolume, relative
+// to it (empty folders in its snapshots).
+func btrfsChildren(j Job) []string {
+	subs, err := btrfs.ListSubvolumes(j.Mount)
+	if err != nil {
+		return nil
+	}
+	var rel []string
+	for _, sv := range subs {
+		if strings.HasPrefix(sv.Path, j.Path+"/") {
+			rel = append(rel, strings.TrimPrefix(sv.Path, j.Path+"/"))
+		}
+	}
+	return rel
 }
