@@ -372,7 +372,8 @@ func SnapshotToStore(top, src string, readonly bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dest := filepath.Join(dir, time.Now().Format("2006-01-02_15-04-05"))
+	// manual_ sets these apart from scheduled autosnap_ ones (never pruned).
+	dest := filepath.Join(dir, "manual_"+time.Now().Format("2006-01-02_15-04-05"))
 	if err := CreateSnapshot(src, dest, readonly); err != nil {
 		return "", err
 	}

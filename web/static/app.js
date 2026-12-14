@@ -598,7 +598,10 @@ function openZfsSnapshotDialog(preselectedDataset) {
   if (preselectedDataset) dsSelect.value = preselectedDataset.name;
 
   const now = new Date();
-  const defaultName = `manual-${now.toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+  // Local time, same style as btrfs manual snapshots: manual_2026-12-14_12-42-35
+  const pad = (n) => String(n).padStart(2, "0");
+  const defaultName = `manual_${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_` +
+    `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
   const nameInput = el("input", { type: "text", value: defaultName });
   const recCheckbox = el("input", { type: "checkbox", id: "rec-check" });
 
