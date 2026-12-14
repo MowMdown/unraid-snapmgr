@@ -308,7 +308,7 @@ function renderBuddyInventory(d, dests, inv) {
       const it = child.item;
       const snaps = it ? [...it.snaps].sort((a, b) => when(b.name).localeCompare(when(a.name)) || b.name.localeCompare(a.name)) : [];
       const key = "n:" + child.path;
-      const defOpen = !it; // folders open, backups closed
+      const defOpen = false;
       const isOpen = open.get(key, defOpen);
       const count = el("span", { class: "tree-count" }, it ? `${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}` : "");
       count.hidden = isOpen;
@@ -386,15 +386,18 @@ function buildBtrfsTree(subs) {
   return root;
 }
 
-// treeState remembers which tree rows are open, per view, for this page load.
-const treeOpen = new Map();
+// treeState remembers which tree rows are open, per view, in the
+// browser (localStorage), so it survives reloads. Rows start closed.
+const TREE_KEY = "snapmgr.tree";
+let treeOpen = {};
+try { treeOpen = JSON.parse(localStorage.getItem(TREE_KEY) || "{}") || {}; } catch { treeOpen = {}; }
 function treeState(view) {
-  if (!treeOpen.has(view)) treeOpen.set(view, new Map());
-  const m = treeOpen.get(view);
+  const m = (treeOpen[view] ||= {});
+  const save = () => { try { localStorage.setItem(TREE_KEY, JSON.stringify(treeOpen)); } catch { /* private mode */ } };
   return {
-    get: (key, def) => (m.has(key) ? m.get(key) : def),
-    flip: (key, def) => m.set(key, !(m.has(key) ? m.get(key) : def)),
-    set: (key, v) => m.set(key, v),
+    get: (key, def) => (key in m ? m[key] : def),
+    flip: (key, def) => { m[key] = !(key in m ? m[key] : def); save(); },
+    set: (key, v) => { m[key] = v; save(); },
   };
 }
 
@@ -508,8 +511,8 @@ function renderBtrfsSubvolumes(fs, subs) {
       const sv = child.sv;
       const expandable = child.children.length > 0;
       const key = "n:" + child.path;
-      // .snapshots starts closed; everything else open.
-      const defOpen = child.path !== ".snapshots";
+      // Starts closed; what you open is remembered (treeState).
+      const defOpen = false;
       const isOpen = open.get(key, defOpen);
       const n = expandable ? countSnaps(child) : 0;
       // The snapshot count shows while the row is closed.
@@ -724,8 +727,8 @@ function renderZfsDatasets(pool) {
     const key = "n:" + ds.name;
     const tr = treeRow({
       parent, depth, name: depth === 0 ? ds.name : ds.name.split("/").pop(), title: ds.mountpoint,
-      expandable: true, isOpen: open.get(key, true),
-      onToggle: (row) => { open.flip(key, true); setTreeOpen(row, !row._open); },
+      expandable: true, isOpen: open.get(key, false),
+      onToggle: (row) => { open.flip(key, false); setTreeOpen(row, !row._open); },
       cells: [formatBytes(ds.used), formatBytes(ds.refer), el("span", { class: "path" }, ds.mountpoint)],
       actions: dsActions(ds),
     });
