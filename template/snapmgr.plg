@@ -35,7 +35,7 @@ chmod +x &emhttp;/snapmgr &emhttp;/scripts/* &emhttp;/event/*
 find /boot/config/plugins/&name; -name '&name;-*.tgz' ! -name '&name;-&version;.tgz' -delete
 
 if [ ! -f /boot/config/plugins/&name;/&name;.cfg ]; then
-  printf 'SERVICE="disable"\nPORT="7890"\n' > /boot/config/plugins/&name;/&name;.cfg
+  printf 'PORT="7890"\nLAN="no"\n' > /boot/config/plugins/&name;/&name;.cfg
 fi
 
 # Scheduled snapshots: every 15 minutes, also when the web UI is stopped.
