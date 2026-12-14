@@ -271,21 +271,9 @@ function renderBuddyInventory(d, dests, inv) {
     return;
   }
 
-  // Nest by name: recon/test -> recon > test.
-  const root = { name: "", path: "", children: [], item: null };
-  const nodes = new Map([["", root]]);
-  const nodeFor = (path) => {
-    if (nodes.has(path)) return nodes.get(path);
-    const parts = path.split("/");
-    const parent = nodeFor(parts.slice(0, -1).join("/"));
-    const n = { name: parts[parts.length - 1], path, children: [], item: null };
-    parent.children.push(n);
-    nodes.set(path, n);
-    return n;
-  };
-  for (const it of inv.items) nodeFor(it.name).item = it;
-  const sortTree = (n) => { n.children.sort((a, b) => a.name.localeCompare(b.name)); n.children.forEach(sortTree); };
-  sortTree(root);
+  // One row per backup, by its full name (recon/test), A-Z.
+  const root = { children: [...inv.items].sort((a, b) => a.name.localeCompare(b.name))
+    .map((it) => ({ name: it.name, path: it.name, children: [], item: it })) };
 
   const open = treeState("buddy:" + d.name);
   const tbody = el("tbody");
