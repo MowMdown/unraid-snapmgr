@@ -477,6 +477,20 @@ function buildBtrfsTree(subs) {
     n.children.forEach(sortTree);
   };
   sortTree(root);
+  // Below the top level, a folder whose only content is one more folder
+  // is shown as one row: recon/ + test/ -> recon/test/.
+  const squash = (n, top) => {
+    if (!top) {
+      while (!n.sv && n.children.length === 1 && !n.children[0].sv) {
+        const only = n.children[0];
+        n.name += "/" + only.name;
+        n.path = only.path;
+        n.children = only.children;
+      }
+    }
+    n.children.forEach((k) => squash(k, false));
+  };
+  root.children.forEach((k) => squash(k, true));
   return root;
 }
 
