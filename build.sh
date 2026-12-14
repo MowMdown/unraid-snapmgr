@@ -39,7 +39,7 @@ changes_xml=$(printf '%s' "$changes" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e
 VERSION_V="$version" MD5_V="$md5" CHANGES_V="$changes_xml" awk '
   function rep(s, k, v,   i) { while ((i = index(s, k)) > 0) s = substr(s, 1, i-1) v substr(s, i+length(k)); return s }
   { l = rep($0, "##version##", ENVIRON["VERSION_V"]); l = rep(l, "##md5##", ENVIRON["MD5_V"]); print rep(l, "##changes##", ENVIRON["CHANGES_V"]) }
-'' "template/$name.plg" > "$name.plg"
+' "template/$name.plg" > "$name.plg"
 if command -v xmllint >/dev/null; then xmllint --noout "$name.plg"; fi
 
 if $local_only; then
