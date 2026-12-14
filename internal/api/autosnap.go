@@ -11,20 +11,30 @@ import (
 
 	"snapmgr/internal/autosnap"
 	"snapmgr/internal/btrfs"
+	"snapmgr/internal/buddy"
 	"snapmgr/internal/zfs"
 )
 
 // Snapshot jobs (autosnap): edited here, run by cron via `snapmgr autosnap`.
 
-func jobsFile() string {
+// JobsFile is the jobs file (SNAPMGR_JOBS overrides, for testing).
+func JobsFile() string {
 	if p := os.Getenv("SNAPMGR_JOBS"); p != "" {
 		return p
 	}
 	return autosnap.DefaultJobsFile
 }
 
+// SettingsFile is the settings file (SNAPMGR_SETTINGS overrides).
+func SettingsFile() string {
+	if p := os.Getenv("SNAPMGR_SETTINGS"); p != "" {
+		return p
+	}
+	return buddy.DefaultSettingsFile
+}
+
 func handleAutosnapGetJobs(w http.ResponseWriter, r *http.Request) {
-	cfg, err := autosnap.Load(jobsFile())
+	cfg, err := autosnap.Load(JobsFile())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -32,7 +42,12 @@ func handleAutosnapGetJobs(w http.ResponseWriter, r *http.Request) {
 	if cfg.Jobs == nil {
 		cfg.Jobs = []autosnap.Job{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": cfg.Jobs, "defaultKeep": autosnap.DefaultKeep})
+	settings, _ := buddy.Load(SettingsFile())
+	dests := settings.Destinations
+	if dests == nil {
+		dests = []buddy.Destination{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": cfg.Jobs, "defaultKeep": autosnap.DefaultKeep, "destinations": dests})
 }
 
 func handleAutosnapSaveJobs(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +56,20 @@ func handleAutosnapSaveJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := autosnap.Save(jobsFile(), cfg); err != nil {
+	settings, err := buddy.Load(SettingsFile())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	for _, j := range cfg.Jobs {
+		if d := j.Replicate.Dest; j.Replicate.Enabled && d != "" {
+			if _, ok := settings.Destination(d); !ok {
+				writeError(w, http.StatusBadRequest, errors.New(j.Name()+": destination "+d+" isn't set up in Settings"))
+				return
+			}
+		}
+	}
+	if err := autosnap.Save(JobsFile(), cfg); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -143,4 +171,95 @@ func handleAutosnapLog(w http.ResponseWriter, r *http.Request) {
 		lines = lines[len(lines)-n:]
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"log": strings.Join(lines, "\n")})
+}
+
+// ---- settings: destinations (we send to) and buddies (we receive from) ----
+
+func handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	s, err := buddy.Load(SettingsFile())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if s.Destinations == nil {
+		s.Destinations = []buddy.Destination{}
+	}
+	if s.Receive.Buddies == nil {
+		s.Receive.Buddies = []buddy.Buddy{}
+	}
+	key, keyErr := buddy.OwnKey()
+	usage := map[string]uint64{}
+	for _, b := range s.Receive.Buddies {
+		if u, err := buddy.Used(s, b.Name); err == nil {
+			usage[b.Name] = u
+		}
+	}
+	resp := map[string]any{"settings": s, "publicKey": key, "usage": usage}
+	if keyErr != nil {
+		resp["publicKeyError"] = keyErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	var s buddy.Settings
+	if err := readJSON(r, &s); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	for i, b := range s.Receive.Buddies {
+		s.Receive.Buddies[i].Key = strings.TrimSpace(b.Key)
+	}
+	if err := buddy.Save(SettingsFile(), s); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := buddy.SyncAuthorizedKeys(s); err != nil {
+		writeError(w, http.StatusInternalServerError, errors.New("saved, but updating authorized_keys failed: "+err.Error()))
+		return
+	}
+	// Apply quota changes to buddies that already have a zfs dataset here.
+	if s.Receive.ZfsRoot != "" {
+		for _, b := range s.Receive.Buddies {
+			ds := s.Receive.ZfsRoot + "/" + b.Name
+			if _, err := zfs.Mountpoint(ds); err == nil || !strings.Contains(err.Error(), "does not exist") {
+				_ = buddy.ApplyZfsQuota(ds, b.QuotaGB)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+type testDestRequest struct {
+	Name string `json:"name"`
+}
+
+// handleTestDestination asks a destination for its info: proves SSH,
+// the key and snapmgr on the far side all work.
+func handleTestDestination(w http.ResponseWriter, r *http.Request) {
+	var req testDestRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s, err := buddy.Load(SettingsFile())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	d, ok := s.Destination(req.Name)
+	if !ok {
+		writeError(w, http.StatusBadRequest, errors.New("save the destination first"))
+		return
+	}
+	if _, err := buddy.OwnKey(); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	info, err := buddy.Client{Dest: d}.Info()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }

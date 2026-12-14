@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"snapmgr/internal/buddy"
 )
 
 // Default file locations on Unraid.
@@ -39,12 +41,11 @@ type Keep struct {
 // DefaultKeep is what a new job starts with (jobs start disabled).
 var DefaultKeep = Keep{Daily: 7, Weekly: 4, Monthly: 3}
 
-// Replication sends a job's autosnaps to another pool/disk, local or over SSH.
+// Replication sends a job's autosnaps to a local pool/disk or to a buddy.
 type Replication struct {
 	Enabled bool   `json:"enabled"`
-	Host    string `json:"host"`   // "" = this machine, else [user@]host
-	Port    int    `json:"port"`   // SSH port, 0 = default
-	Target  string `json:"target"` // zfs dataset, or btrfs folder for received snapshots
+	Dest    string `json:"dest"`   // "" = local, else a destination name from Settings
+	Target  string `json:"target"` // local only: zfs dataset, or btrfs folder for received snapshots
 	Prune   bool   `json:"prune"`  // apply the same keep counts on the target
 }
 
@@ -100,28 +101,20 @@ func (c Config) Validate() error {
 			}
 		}
 		r := j.Replicate
-		if r.Enabled {
+		if r.Enabled && r.Dest == "" {
 			if r.Target == "" {
-				return fmt.Errorf("%s: replication needs a target", j.Name())
-			}
-			if r.Host != "" && !hostRe.MatchString(r.Host) {
-				return fmt.Errorf("%s: bad host %q (use host or user@host)", j.Name(), r.Host)
+				return fmt.Errorf("%s: local replication needs a target", j.Name())
 			}
 			if j.Kind == "btrfs" && !strings.HasPrefix(r.Target, "/") {
 				return fmt.Errorf("%s: btrfs target must be an absolute folder path", j.Name())
 			}
-			if j.Kind == "zfs" && (strings.HasPrefix(r.Target, "/") || strings.HasPrefix(r.Target, "-")) {
+			if j.Kind == "zfs" && (strings.HasPrefix(r.Target, "/") || strings.HasPrefix(r.Target, "-") || strings.Contains(r.Target, "@")) {
 				return fmt.Errorf("%s: zfs target must be a dataset name like backup/appdata", j.Name())
 			}
-		}
-		if r.Port < 0 || r.Port > 65535 {
-			return fmt.Errorf("%s: bad SSH port", j.Name())
 		}
 	}
 	return nil
 }
-
-var hostRe = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*@?[A-Za-z0-9_.:\[\]-]*$`)
 
 // Save writes the jobs file atomically.
 func Save(path string, c Config) error {
@@ -288,7 +281,7 @@ type Options struct {
 
 // Run processes every enabled job: take due snapshots, replicate, prune.
 // Errors in one job are logged and don't stop the others.
-func Run(cfg Config, opt Options) error {
+func Run(cfg Config, s buddy.Settings, opt Options) error {
 	enabled := 0
 	for _, j := range cfg.Jobs {
 		if j.Enabled {
@@ -305,7 +298,7 @@ func Run(cfg Config, opt Options) error {
 		if !j.Enabled {
 			continue
 		}
-		if err := runJob(j, opt); err != nil {
+		if err := runJob(j, s, opt); err != nil {
 			log.Printf("%s: ERROR %v", j.Name(), err)
 			failed++
 		}
@@ -317,7 +310,7 @@ func Run(cfg Config, opt Options) error {
 	return nil
 }
 
-func runJob(j Job, opt Options) error {
+func runJob(j Job, s buddy.Settings, opt Options) error {
 	src, err := sourceStore(j, opt.DryRun)
 	if err != nil {
 		return err
@@ -346,9 +339,9 @@ func runJob(j Job, opt Options) error {
 	// incremental send; never prune it.
 	protect := map[string]bool{}
 	var replErr error
-	if j.Replicate.Enabled && j.Replicate.Target != "" {
+	if j.Replicate.Enabled {
 		var base string
-		base, replErr = replicate(j, opt)
+		base, replErr = replicate(j, s, opt)
 		if base != "" {
 			protect[base] = true
 		}
@@ -379,7 +372,7 @@ func runJob(j Job, opt Options) error {
 
 // Main is `snapmgr autosnap [--dry-run]`, run from cron. It logs to
 // logFile and holds a lock so runs never overlap.
-func Main(args []string, jobsFile, logFile string) int {
+func Main(args []string, jobsFile, settingsFile, logFile string) int {
 	opt := Options{Now: time.Now()}
 	for _, a := range args {
 		if a == "-n" || a == "--dry-run" {
@@ -408,7 +401,19 @@ func Main(args []string, jobsFile, logFile string) int {
 		log.Printf("load %s: %v", jobsFile, err)
 		return 1
 	}
-	if err := Run(cfg, opt); err != nil {
+	s, err := buddy.Load(settingsFile)
+	if err != nil {
+		log.Printf("load %s: %v", settingsFile, err)
+		return 1
+	}
+	// Unraid rewrites authorized_keys when root's keys are edited in its
+	// UI; put the buddy keys back if they went missing.
+	if !opt.DryRun {
+		if err := buddy.SyncAuthorizedKeys(s); err != nil {
+			log.Printf("authorized_keys: %v", err)
+		}
+	}
+	if err := Run(cfg, s, opt); err != nil {
 		log.Print(err)
 		return 1
 	}

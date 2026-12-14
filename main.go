@@ -16,19 +16,25 @@ import (
 	"snapmgr/internal/api"
 	"snapmgr/internal/autosnap"
 	"snapmgr/internal/btrfs"
+	"snapmgr/internal/buddy"
 )
 
 //go:embed web/static
 var staticFiles embed.FS
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "autosnap" {
-		// Run from cron: take, replicate and prune scheduled snapshots.
-		jobs := os.Getenv("SNAPMGR_JOBS")
-		if jobs == "" {
-			jobs = autosnap.DefaultJobsFile
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "autosnap":
+			// Run from cron: take, replicate and prune scheduled snapshots.
+			os.Exit(autosnap.Main(os.Args[2:], api.JobsFile(), api.SettingsFile(), autosnap.DefaultLogFile))
+		case "receive":
+			// Run by sshd for a buddy's key: `receive --buddy NAME`.
+			if len(os.Args) != 4 || os.Args[2] != "--buddy" {
+				log.Fatal("usage: snapmgr receive --buddy NAME")
+			}
+			os.Exit(buddy.Serve(api.SettingsFile(), os.Args[3], os.Stdin, os.Stdout, os.Stderr))
 		}
-		os.Exit(autosnap.Main(os.Args[2:], jobs, autosnap.DefaultLogFile))
 	}
 	addr := flag.String("addr", ":7890", "address to listen on, e.g. :7890 or 127.0.0.1:7890")
 	flag.Parse()
@@ -53,6 +59,13 @@ func main() {
 		btrfs.UnmountPrivate()
 		os.Exit(0)
 	}()
+
+	// Keep buddy keys in authorized_keys in step with settings.
+	if s, err := buddy.Load(api.SettingsFile()); err == nil {
+		if err := buddy.SyncAuthorizedKeys(s); err != nil {
+			log.Printf("authorized_keys: %v", err)
+		}
+	}
 
 	log.Printf("snapmgr listening on %s", *addr)
 	err = http.ListenAndServe(*addr, handler)

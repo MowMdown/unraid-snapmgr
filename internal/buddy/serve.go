@@ -1,0 +1,539 @@
+package buddy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// The receive side. sshd runs `snapmgr receive --buddy NAME` for a buddy's
+// key; what the sender asked for is in SSH_ORIGINAL_COMMAND:
+//
+//	snapmgr info
+//	snapmgr list    <store> <name>
+//	snapmgr recv    <zfs|btrfs> <name> <snap> [<base>]   native stream on stdin
+//	snapmgr commit  <store> <name> <snap> [<extra>...]    after an rsync
+//	snapmgr destroy <store> <name> <snap>
+//	rsync --server … . snapmgr/<store>/<name>/<snap>     file-level copy
+//
+// <store> is where it lands on this server: "zfs" (dataset), "btrfs"
+// (folder on btrfs) or "folder" (any filesystem, hardlink copies). <name>
+// is the sender's RemoteName for a source; everything for buddy B lives
+// under <root>/B/<name>. Only autosnap_* snapshots can be made or removed.
+
+var remoteNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
+var autosnapRe = regexp.MustCompile(`^autosnap_\d{4}-\d\d-\d\d_\d\d[-:]\d\d[-:]\d\d_(frequent|hourly|daily|weekly|monthly|yearly)$`)
+
+const incomplete = ".incomplete"
+
+// Protocol is the buddy protocol version. Both ends must match.
+const Protocol = 1
+
+// Info is the receiver's answer to `info`: which stores it offers.
+type Info struct {
+	Protocol   int    `json:"protocol"`
+	Buddy      string `json:"buddy"`
+	Zfs        bool   `json:"zfs"`
+	Btrfs      bool   `json:"btrfs"`
+	Folder     bool   `json:"folder"`
+	QuotaBytes uint64 `json:"quotaBytes"` // 0 = no limit
+	UsedBytes  uint64 `json:"usedBytes"`
+}
+
+// ListReply is the answer to `list`.
+type ListReply struct {
+	Exists bool     `json:"exists"`
+	Snaps  []string `json:"snaps"`
+}
+
+// Serve handles one SSH request for buddy name. It returns the exit code.
+func Serve(settingsFile, name string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if err := serve(settingsFile, name, os.Getenv("SSH_ORIGINAL_COMMAND"), stdin, stdout); err != nil {
+		fmt.Fprintln(stderr, "snapmgr:", err)
+		return 1
+	}
+	return 0
+}
+
+func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer) error {
+	s, err := Load(settingsFile)
+	if err != nil {
+		return err
+	}
+	b, ok := s.Buddy(name)
+	if !s.Receive.Enabled || !ok || !b.Enabled {
+		return errors.New("this server isn't accepting backups from you right now")
+	}
+	args := strings.Fields(request)
+	if len(args) > 0 && args[0] == "rsync" {
+		return serveRsync(s, b, args, stdin, stdout)
+	}
+	if len(args) > 0 && args[0] == "snapmgr" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return errors.New("no request")
+	}
+	verb, args := args[0], args[1:]
+
+	if verb == "info" {
+		info := Info{Protocol: Protocol, Buddy: name, Zfs: s.Receive.ZfsRoot != "", Btrfs: s.Receive.BtrfsRoot != "",
+			Folder: s.Receive.FolderRoot != "", QuotaBytes: uint64(b.QuotaGB) << 30}
+		info.UsedBytes, _ = Used(s, name)
+		return json.NewEncoder(stdout).Encode(info)
+	}
+
+	if len(args) < 2 {
+		return errors.New("bad request")
+	}
+	sp, err := spaceFor(s, b, args[0])
+	if err != nil {
+		return err
+	}
+	rname := args[1]
+	if !remoteNameRe.MatchString(rname) {
+		return fmt.Errorf("bad name %q", rname)
+	}
+	snapArg := func(i int) (string, error) {
+		if len(args) <= i || !autosnapRe.MatchString(args[i]) {
+			return "", errors.New("bad or missing snapshot name")
+		}
+		return args[i], nil
+	}
+
+	switch verb {
+	case "list":
+		exists, snaps, err := sp.list(rname)
+		if err != nil {
+			return err
+		}
+		if snaps == nil {
+			snaps = []string{}
+		}
+		return json.NewEncoder(stdout).Encode(ListReply{Exists: exists, Snaps: snaps})
+	case "recv":
+		snap, err := snapArg(2)
+		if err != nil {
+			return err
+		}
+		base := ""
+		if len(args) > 3 {
+			if base, err = snapArg(3); err != nil {
+				return err
+			}
+		}
+		if err := checkQuota(s, b); err != nil {
+			return err
+		}
+		n, ok := sp.(nativeSpace)
+		if !ok {
+			return errors.New("this store only takes rsync copies")
+		}
+		return n.recv(rname, snap, base, stdin)
+	case "commit":
+		var snaps []string
+		for i := 2; i < len(args); i++ {
+			snap, err := snapArg(i)
+			if err != nil {
+				return err
+			}
+			snaps = append(snaps, snap)
+		}
+		if len(snaps) == 0 {
+			return errors.New("bad or missing snapshot name")
+		}
+		return sp.commit(rname, snaps)
+	case "destroy":
+		snap, err := snapArg(2)
+		if err != nil {
+			return err
+		}
+		return sp.destroy(rname, snap)
+	}
+	return fmt.Errorf("unknown request %q", verb)
+}
+
+func checkQuota(s Settings, b Buddy) error {
+	if b.QuotaGB <= 0 {
+		return nil
+	}
+	if u, err := Used(s, b.Name); err == nil && u >= uint64(b.QuotaGB)<<30 {
+		return fmt.Errorf("your quota of %d GB on this server is full", b.QuotaGB)
+	}
+	return nil
+}
+
+func spaceFor(s Settings, b Buddy, store string) (space, error) {
+	switch store {
+	case "zfs":
+		if s.Receive.ZfsRoot == "" {
+			return nil, errors.New("this server doesn't offer zfs storage")
+		}
+		return zfsSpace{base: s.Receive.ZfsRoot + "/" + b.Name, quotaGB: b.QuotaGB}, nil
+	case "btrfs":
+		if s.Receive.BtrfsRoot == "" {
+			return nil, errors.New("this server doesn't offer btrfs storage")
+		}
+		return btrfsSpace{base: filepath.Join(s.Receive.BtrfsRoot, b.Name)}, nil
+	case "folder":
+		if s.Receive.FolderRoot == "" {
+			return nil, errors.New("this server doesn't offer folder storage")
+		}
+		return folderSpace{base: filepath.Join(s.Receive.FolderRoot, b.Name)}, nil
+	}
+	return nil, fmt.Errorf("unknown store %q", store)
+}
+
+// ---- rsync ----
+
+// rsync options the server side may get. Anything else is refused.
+var rsyncShortRe = regexp.MustCompile(`^-[A-Za-z.]+$`)
+var rsyncLongOK = map[string]bool{
+	"--delete": true, "--delete-during": true, "--delete-delay": true, "--numeric-ids": true,
+	"--partial": true, "--inplace": true, "--no-whole-file": true,
+}
+var linkDestRe = regexp.MustCompile(`^--link-dest=\.\./(autosnap_[0-9a-z_:-]+)$`)
+
+// serveRsync runs `rsync --server` into the buddy's area after checking
+// it's a plain receive with known options, into a path we choose.
+func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) < 4 || args[1] != "--server" || args[len(args)-2] != "." {
+		return errors.New("only rsync receives are allowed")
+	}
+	// Last arg: snapmgr/<store>/<name>/<snap>
+	p := strings.Split(args[len(args)-1], "/")
+	if len(p) != 4 || p[0] != "snapmgr" || !remoteNameRe.MatchString(p[2]) || !autosnapRe.MatchString(p[3]) {
+		return errors.New("bad rsync destination")
+	}
+	sp, err := spaceFor(s, b, p[1])
+	if err != nil {
+		return err
+	}
+	opts := args[2 : len(args)-2]
+	hardlinks := p[1] == "folder"
+	for _, o := range opts {
+		switch {
+		case o == "--sender":
+			return errors.New("only rsync receives are allowed")
+		case rsyncShortRe.MatchString(o), rsyncLongOK[o]:
+		case linkDestRe.MatchString(o) && hardlinks:
+			if !autosnapRe.MatchString(linkDestRe.FindStringSubmatch(o)[1]) {
+				return errors.New("bad --link-dest")
+			}
+		default:
+			return fmt.Errorf("rsync option %q not allowed", o)
+		}
+		if hardlinks && o == "--inplace" {
+			return errors.New("--inplace would change files shared with older copies")
+		}
+	}
+	if err := checkQuota(s, b); err != nil {
+		return err
+	}
+	dest, err := sp.rsyncDest(p[2], p[3])
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("rsync", append(append([]string{"--server"}, opts...), ".", dest)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, os.Stderr
+	return cmd.Run()
+}
+
+// ---- storage spaces ----
+
+// space is one buddy's area in one store.
+type space interface {
+	list(name string) (bool, []string, error)
+	rsyncDest(name, snap string) (string, error) // where an rsync copy goes
+	commit(name string, snaps []string) error    // turn the rsync copy into snapshots
+	destroy(name, snap string) error
+}
+
+// nativeSpace also takes zfs/btrfs send streams.
+type nativeSpace interface {
+	space
+	recv(name, snap, base string, stream io.Reader) error
+}
+
+// Used is how much buddy name stores here, across all stores.
+func Used(s Settings, name string) (uint64, error) {
+	var total uint64
+	if s.Receive.ZfsRoot != "" {
+		if out, err := run(nil, "zfs", "get", "-Hp", "-o", "value", "used", s.Receive.ZfsRoot+"/"+name); err == nil {
+			n, _ := strconv.ParseUint(strings.TrimSpace(out), 10, 64)
+			total += n
+		}
+	}
+	if s.Receive.BtrfsRoot != "" {
+		dir := filepath.Join(s.Receive.BtrfsRoot, name)
+		if _, err := os.Stat(dir); err == nil {
+			// Exclusive + set-shared = real space used by the whole set.
+			out, err := run(nil, "btrfs", "filesystem", "du", "-s", "--raw", dir)
+			if err != nil {
+				return total, err
+			}
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			f := strings.Fields(lines[len(lines)-1])
+			if len(f) >= 3 {
+				excl, _ := strconv.ParseUint(f[1], 10, 64)
+				shared, _ := strconv.ParseUint(f[2], 10, 64)
+				total += excl + shared
+			}
+		}
+	}
+	if s.Receive.FolderRoot != "" {
+		dir := filepath.Join(s.Receive.FolderRoot, name)
+		if _, err := os.Stat(dir); err == nil {
+			// One du run counts each hardlinked file once.
+			out, err := run(nil, "du", "-sb", dir)
+			if err != nil {
+				return total, err
+			}
+			if f := strings.Fields(out); len(f) > 0 {
+				n, _ := strconv.ParseUint(f[0], 10, 64)
+				total += n
+			}
+		}
+	}
+	return total, nil
+}
+
+// zfs: native receives into <base>/<name> (never mounted, read-only);
+// rsync copies into a mounted <base>/<name>, then `zfs snapshot`.
+type zfsSpace struct {
+	base    string // <ZfsRoot>/<buddy>
+	quotaGB int
+}
+
+func (z zfsSpace) ensure() error {
+	if _, err := run(nil, "zfs", "list", "-H", "-o", "name", z.base); err != nil {
+		if _, err := run(nil, "zfs", "create", "-p", "-o", "canmount=off", z.base); err != nil {
+			return err
+		}
+	}
+	return ApplyZfsQuota(z.base, z.quotaGB)
+}
+
+// ApplyZfsQuota sets a buddy dataset's quota (0 = none).
+func ApplyZfsQuota(dataset string, gb int) error {
+	q := "none"
+	if gb > 0 {
+		q = strconv.Itoa(gb) + "G"
+	}
+	_, err := run(nil, "zfs", "set", "quota="+q, dataset)
+	return err
+}
+
+func (z zfsSpace) list(name string) (bool, []string, error) {
+	out, err := run(nil, "zfs", "list", "-H", "-o", "name", "-t", "snapshot", "-d", "1", z.base+"/"+name)
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return false, nil, nil
+		}
+		return false, nil, err
+	}
+	var snaps []string
+	for _, l := range strings.Fields(out) {
+		if i := strings.IndexByte(l, '@'); i >= 0 {
+			snaps = append(snaps, l[i+1:])
+		}
+	}
+	return true, snaps, nil
+}
+
+func (z zfsSpace) recv(name, snap, base string, stream io.Reader) error {
+	if err := z.ensure(); err != nil {
+		return err
+	}
+	args := []string{"receive", "-u", "-o", "canmount=off", "-o", "readonly=on"}
+	if base != "" {
+		args = append(args, "-F")
+	}
+	_, err := run(stream, "zfs", append(args, z.base+"/"+name)...)
+	return err
+}
+
+func (z zfsSpace) rsyncDest(name, snap string) (string, error) {
+	if err := z.ensure(); err != nil {
+		return "", err
+	}
+	ds := z.base + "/" + name
+	if _, err := run(nil, "zfs", "list", "-H", "-o", "name", ds); err != nil {
+		if _, err := run(nil, "zfs", "create", ds); err != nil {
+			return "", err
+		}
+	}
+	out, err := run(nil, "zfs", "get", "-H", "-o", "value", "mountpoint,mounted", ds)
+	if err != nil {
+		return "", err
+	}
+	v := strings.Fields(out)
+	if len(v) != 2 || !strings.HasPrefix(v[0], "/") {
+		return "", fmt.Errorf("%s has no usable mountpoint", ds)
+	}
+	if v[1] != "yes" {
+		if _, err := run(nil, "zfs", "mount", ds); err != nil {
+			return "", err
+		}
+	}
+	return v[0] + "/", nil
+}
+
+func (z zfsSpace) commit(name string, snaps []string) error {
+	for _, snap := range snaps {
+		if _, err := run(nil, "zfs", "snapshot", z.base+"/"+name+"@"+snap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (z zfsSpace) destroy(name, snap string) error {
+	_, err := run(nil, "zfs", "destroy", z.base+"/"+name+"@"+snap)
+	return err
+}
+
+// btrfs: snapshots in <base>/<name>/<snap>. Native receives land there
+// directly; rsync copies go into the <base>/<name>/live subvolume, which
+// is then snapshotted read-only.
+type btrfsSpace struct {
+	base string // <BtrfsRoot>/<buddy>
+}
+
+const liveDir = "live"
+
+func (b btrfsSpace) list(name string) (bool, []string, error) {
+	snaps, err := listDirs(filepath.Join(b.base, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil, nil
+	}
+	return true, snaps, err
+}
+
+func (b btrfsSpace) recv(name, snap, base string, stream io.Reader) error {
+	dir := filepath.Join(b.base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if _, err := run(stream, "btrfs", "receive", dir); err != nil {
+		if _, statErr := os.Stat(filepath.Join(dir, snap)); statErr == nil {
+			_, _ = run(nil, "btrfs", "subvolume", "delete", filepath.Join(dir, snap)) // no half snapshots
+		}
+		return err
+	}
+	return nil
+}
+
+func (b btrfsSpace) rsyncDest(name, snap string) (string, error) {
+	dir := filepath.Join(b.base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	live := filepath.Join(dir, liveDir)
+	if _, err := os.Stat(live); errors.Is(err, os.ErrNotExist) {
+		if _, err := run(nil, "btrfs", "subvolume", "create", live); err != nil {
+			return "", err
+		}
+	}
+	return live + "/", nil
+}
+
+func (b btrfsSpace) commit(name string, snaps []string) error {
+	dir := filepath.Join(b.base, name)
+	for _, snap := range snaps {
+		if _, err := run(nil, "btrfs", "subvolume", "snapshot", "-r", filepath.Join(dir, liveDir), filepath.Join(dir, snap)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b btrfsSpace) destroy(name, snap string) error {
+	_, err := run(nil, "btrfs", "subvolume", "delete", filepath.Join(b.base, name, snap))
+	return err
+}
+
+// folder: any filesystem. Each snapshot is a full folder tree; unchanged
+// files are hardlinks to the previous one (rsync --link-dest). A copy is
+// written to <snap>.incomplete and renamed when done.
+type folderSpace struct {
+	base string // <FolderRoot>/<buddy>
+}
+
+func (f folderSpace) list(name string) (bool, []string, error) {
+	snaps, err := listDirs(filepath.Join(f.base, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil, nil
+	}
+	return true, snaps, err
+}
+
+func (f folderSpace) rsyncDest(name, snap string) (string, error) {
+	dir := filepath.Join(f.base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	// Drop leftovers of other interrupted copies; resume this one.
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), incomplete) && e.Name() != snap+incomplete {
+			_, _ = run(nil, "rm", "-rf", "--one-file-system", filepath.Join(dir, e.Name()))
+		}
+	}
+	return filepath.Join(dir, snap+incomplete) + "/", nil
+}
+
+func (f folderSpace) commit(name string, snaps []string) error {
+	dir := filepath.Join(f.base, name)
+	first := filepath.Join(dir, snaps[0])
+	if err := os.Rename(first+incomplete, first); err != nil {
+		return err
+	}
+	// More names for the same moment (e.g. _daily and _weekly): hardlink copies.
+	for _, snap := range snaps[1:] {
+		if _, err := run(nil, "cp", "-al", first, filepath.Join(dir, snap)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f folderSpace) destroy(name, snap string) error {
+	_, err := run(nil, "rm", "-rf", "--one-file-system", filepath.Join(f.base, name, snap))
+	return err
+}
+
+// listDirs lists finished snapshot names in dir (not live, not .incomplete).
+func listDirs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() && n != liveDir && !strings.HasSuffix(n, incomplete) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func run(stdin io.Reader, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = stdin
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%s %s: %w: %s", name, args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out.String(), nil
+}

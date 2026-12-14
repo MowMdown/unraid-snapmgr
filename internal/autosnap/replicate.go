@@ -6,19 +6,133 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"snapmgr/internal/buddy"
 )
+
+// target is where replicated snapshots go: a local pool/disk, or a
+// buddy's server.
+type target interface {
+	label() string
+	list() (exists bool, snaps []string, err error)
+	// receive pipes send (a zfs/btrfs send command) into the target.
+	receive(send *exec.Cmd, snap, base string) error
+	destroy(snap string) error
+}
+
+// ---- local targets ----
+
+type localZfs struct{ dataset string }
+
+func (t localZfs) label() string { return t.dataset }
+func (t localZfs) list() (bool, []string, error) {
+	names, err := zfsStore{dataset: t.dataset}.list()
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return false, nil, nil
+		}
+		return false, nil, err
+	}
+	return true, names, nil
+}
+func (t localZfs) receive(send *exec.Cmd, snap, base string) error {
+	args := []string{"receive", "-u"}
+	if base != "" {
+		args = append(args, "-F")
+	}
+	return pipe(send, exec.Command("zfs", append(args, t.dataset)...))
+}
+func (t localZfs) destroy(snap string) error { return zfsStore{dataset: t.dataset}.destroy(snap) }
+
+type localBtrfs struct{ dir string }
+
+func (t localBtrfs) label() string { return t.dir }
+func (t localBtrfs) list() (bool, []string, error) {
+	names, err := btrfsStore{dir: t.dir}.list()
+	return names != nil, names, err
+}
+func (t localBtrfs) receive(send *exec.Cmd, snap, base string) error {
+	if _, err := run("mkdir", "-p", t.dir); err != nil {
+		return err
+	}
+	if err := pipe(send, exec.Command("btrfs", "receive", t.dir)); err != nil {
+		_, _ = run("btrfs", "subvolume", "delete", filepath.Join(t.dir, snap)) // no half snapshots
+		return err
+	}
+	return nil
+}
+func (t localBtrfs) destroy(snap string) error { return btrfsStore{dir: t.dir}.destroy(snap) }
+
+// ---- buddy target ----
+
+type buddyTarget struct {
+	c     buddy.Client
+	mode  buddy.Mode
+	store string
+	name  string // RemoteName of the source
+}
+
+func (t buddyTarget) label() string { return t.c.Dest.Name + ":" + t.name }
+func (t buddyTarget) list() (bool, []string, error) {
+	r, err := t.c.List(t.mode.Store, t.name)
+	return r.Exists, r.Snaps, err
+}
+func (t buddyTarget) receive(send *exec.Cmd, snap, base string) error {
+	return pipe(send, t.c.RecvCmd(t.mode.Store, t.name, snap, base))
+}
+func (t buddyTarget) destroy(snap string) error { return t.c.Destroy(t.mode.Store, t.name, snap) }
+
+// buddyFor connects to job j's destination and agrees on how to send.
+func buddyFor(j Job, s buddy.Settings) (buddy.Client, buddy.Mode, error) {
+	d, ok := s.Destination(j.Replicate.Dest)
+	if !ok {
+		return buddy.Client{}, buddy.Mode{}, fmt.Errorf("destination %q isn't set up in Settings", j.Replicate.Dest)
+	}
+	c := buddy.Client{Dest: d}
+	info, err := c.Info()
+	if err != nil {
+		return c, buddy.Mode{}, err
+	}
+	mode, err := buddy.ChooseMode(j.Kind, info)
+	return c, mode, err
+}
+
+// localTarget is a local replication target (same kind as the source).
+func localTarget(j Job, suffix string) target {
+	if j.Kind == "zfs" {
+		return localZfs{dataset: j.Replicate.Target + suffix}
+	}
+	return localBtrfs{dir: j.Replicate.Target}
+}
 
 // replicate sends job j's autosnaps to its target, syncoid style: find the
 // newest snapshot both sides have, then send everything newer
 // incrementally. The first run sends only the newest snapshot in full.
-// It returns the newest snapshot both sides now have (the next base).
-func replicate(j Job, opt Options) (string, error) {
-	dst := runner{host: j.Replicate.Host, port: j.Replicate.Port}
-	switch j.Kind {
-	case "zfs":
+// Buddies that don't offer the source's filesystem get an rsync copy
+// instead. It returns the newest snapshot both sides now have (the base
+// the source must keep for the next incremental send; "" for rsync).
+func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
+	var c buddy.Client
+	var mode buddy.Mode
+	remote := j.Replicate.Dest != ""
+	if remote {
+		var err error
+		if c, mode, err = buddyFor(j, s); err != nil {
+			return "", err
+		}
+		log.Printf("%s: -> %s using %s", j.Name(), c.Dest.Name, mode)
+	}
+	targetFor := func(src, suffix string) target {
+		if !remote {
+			return localTarget(j, suffix)
+		}
+		return buddyTarget{c: c, mode: mode, name: buddy.RemoteName(j.Kind + "/" + src)}
+	}
+
+	if j.Kind == "zfs" {
 		datasets := []string{j.Dataset}
 		if j.Recursive {
-			out, err := runner{}.run("zfs", "list", "-H", "-o", "name", "-r", "-t", "filesystem,volume", j.Dataset)
+			out, err := run("zfs", "list", "-H", "-o", "name", "-r", "-t", "filesystem,volume", j.Dataset)
 			if err != nil {
 				return "", err
 			}
@@ -26,8 +140,41 @@ func replicate(j Job, opt Options) (string, error) {
 		}
 		var base string
 		for _, ds := range datasets {
-			target := j.Replicate.Target + strings.TrimPrefix(ds, j.Dataset)
-			b, err := replicateZfs(j, ds, target, dst, opt)
+			t := targetFor(ds, strings.TrimPrefix(ds, j.Dataset))
+			names, err := zfsStore{dataset: ds}.list()
+			if err != nil {
+				return base, err
+			}
+			enc, _ := run("zfs", "get", "-H", "-o", "value", "encryption", ds)
+			encrypted := strings.TrimSpace(enc) != "off" && strings.TrimSpace(enc) != ""
+			var b string
+			if mode.Rsync {
+				if encrypted {
+					return base, fmt.Errorf("%s is encrypted, but %s only offers rsync storage, which would hold it unencrypted; not sending", ds, c.Dest.Name)
+				}
+				mp, err := run("zfs", "get", "-H", "-o", "value", "mountpoint", ds)
+				if err != nil {
+					return base, err
+				}
+				mp = strings.TrimSpace(mp)
+				err = rsyncAll(j, parseSnaps(names), t.(buddyTarget), opt, func(snap string) string {
+					return filepath.Join(mp, ".zfs", "snapshot", snap)
+				})
+				if err != nil {
+					return base, fmt.Errorf("%s: %w", ds, err)
+				}
+				continue
+			}
+			b, err = sendAll(j, parseSnaps(names), t, opt, func(snap, parent string) *exec.Cmd {
+				args := []string{"send"}
+				if encrypted {
+					args = append(args, "-w") // raw: stays encrypted, the target never gets the key
+				}
+				if parent != "" {
+					args = append(args, "-I", ds+"@"+parent)
+				}
+				return exec.Command("zfs", append(args, ds+"@"+snap)...)
+			}, true)
 			if ds == j.Dataset {
 				base = b
 			}
@@ -36,17 +183,141 @@ func replicate(j Job, opt Options) (string, error) {
 			}
 		}
 		return base, nil
-	case "btrfs":
-		return replicateBtrfs(j, dst, opt)
 	}
-	return "", fmt.Errorf("unknown kind %q", j.Kind)
+
+	src, err := sourceStore(j, opt.DryRun)
+	if err != nil {
+		return "", err
+	}
+	dir := src.(btrfsStore).dir
+	names, err := src.list()
+	if err != nil {
+		return "", err
+	}
+	t := targetFor(filepath.Base(j.Mount)+"/"+j.Path, "")
+	if mode.Rsync {
+		return "", rsyncAll(j, parseSnaps(names), t.(buddyTarget), opt, func(snap string) string {
+			return filepath.Join(dir, snap)
+		})
+	}
+	return sendAll(j, parseSnaps(names), t, opt, func(snap, parent string) *exec.Cmd {
+		if parent == "" {
+			return exec.Command("btrfs", "send", filepath.Join(dir, snap))
+		}
+		return exec.Command("btrfs", "send", "-p", filepath.Join(dir, parent), filepath.Join(dir, snap))
+	}, false)
 }
 
-func where(r runner, target string) string {
-	if r.local() {
-		return target
+// rsyncAll copies the newest source snapshot to the buddy (if it doesn't
+// have it yet) and names it there like the source (all names taken at
+// that moment, e.g. _daily and _weekly). The buddy keeps history itself.
+func rsyncAll(j Job, src []Snap, t buddyTarget, opt Options, path func(snap string) string) error {
+	if len(src) == 0 {
+		return nil
 	}
-	return r.host + ":" + target
+	_, dstNames, err := t.list()
+	if err != nil {
+		return err
+	}
+	dst := parseSnaps(dstNames)
+	have := map[string]bool{}
+	for _, d := range dst {
+		have[d.Name] = true
+	}
+	newest := src[len(src)-1]
+	if !have[newest.Name] {
+		var names []string
+		for _, s := range src {
+			if s.Time.Equal(newest.Time) && !have[s.Name] {
+				names = append(names, s.Name)
+			}
+		}
+		prev := ""
+		if len(dst) > 0 {
+			prev = dst[len(dst)-1].Name
+		}
+		log.Printf("%s: rsync %s -> %s (%s)", j.Name(), names[0], t.label(), t.mode)
+		if !opt.DryRun {
+			if err := t.c.Rsync(t.mode.Store, t.name, names[0], prev, path(names[0])); err != nil {
+				return err
+			}
+			if err := t.c.Commit(t.mode.Store, t.name, names...); err != nil {
+				return err
+			}
+		}
+	}
+	pruneTarget(j, t, newest.Name, opt)
+	return nil
+}
+
+// pruneTarget applies the job's keep counts on the target if asked,
+// keeping protect.
+func pruneTarget(j Job, t target, protect string, opt Options) {
+	if !j.Replicate.Prune || opt.DryRun {
+		return
+	}
+	_, names, err := t.list()
+	if err != nil {
+		return
+	}
+	for _, s := range expired(j.Keep, parseSnaps(names), map[string]bool{protect: true}) {
+		log.Printf("%s: prune %s on %s", j.Name(), s.Name, t.label())
+		if err := t.destroy(s.Name); err != nil {
+			log.Printf("%s: prune %s on %s: %v", j.Name(), s.Name, t.label(), err)
+		}
+	}
+}
+
+// sendAll brings target up to date with src (oldest first) and prunes it
+// if asked. zfs sends everything since the base in one -I stream
+// (oneStream); btrfs sends each snapshot on its own.
+func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent string) *exec.Cmd, oneStream bool) (string, error) {
+	if len(src) == 0 {
+		return "", nil
+	}
+	exists, dstNames, err := t.list()
+	if err != nil {
+		return "", err
+	}
+	dst := parseSnaps(dstNames)
+	common := newestCommon(src, dst)
+	if common == "" && (len(dst) > 0 || (exists && oneStream)) {
+		return "", fmt.Errorf("%s already has data but no snapshot in common with the source; not overwriting it", t.label())
+	}
+
+	var todo []Snap
+	switch {
+	case common == "":
+		todo = src[len(src)-1:] // first send: newest only, in full
+	case oneStream:
+		if src[len(src)-1].Name != common {
+			todo = src[len(src)-1:] // -I common..newest covers everything between
+		}
+	default:
+		for i, s := range src {
+			if s.Name == common {
+				todo = src[i+1:]
+			}
+		}
+	}
+
+	parent := common
+	for _, s := range todo {
+		how := "full"
+		if parent != "" {
+			how = "from " + parent
+		}
+		log.Printf("%s: send %s (%s) -> %s", j.Name(), s.Name, how, t.label())
+		if !opt.DryRun {
+			if err := t.receive(send(s.Name, parent), s.Name, parent); err != nil {
+				return parent, err
+			}
+		}
+		parent = s.Name
+	}
+
+	pruneTarget(j, t, parent, opt)
+	return parent, nil
 }
 
 // newestCommon is the newest of src also in dst ("" if none).
@@ -61,136 +332,4 @@ func newestCommon(src, dst []Snap) string {
 		}
 	}
 	return ""
-}
-
-func replicateZfs(j Job, srcDs, dstDs string, dst runner, opt Options) (string, error) {
-	srcNames, err := zfsStore{dataset: srcDs}.list()
-	if err != nil {
-		return "", err
-	}
-	src := parseSnaps(srcNames)
-	if len(src) == 0 {
-		return "", nil
-	}
-	newest := src[len(src)-1].Name
-
-	target := zfsStore{r: dst, dataset: dstDs}
-	dstNames, err := target.list()
-	exists := true
-	if err != nil {
-		if !strings.Contains(err.Error(), "does not exist") {
-			return "", err
-		}
-		exists = false
-	}
-	dstSnaps := parseSnaps(dstNames)
-	common := newestCommon(src, dstSnaps)
-	if exists && common == "" {
-		return "", fmt.Errorf("%s exists but shares no snapshot with %s; not overwriting it (pick a new target or remove it)", where(dst, dstDs), srcDs)
-	}
-
-	if common != newest {
-		var send, recv []string
-		if common == "" {
-			log.Printf("%s: replicate %s@%s -> %s (full)", j.Name(), srcDs, newest, where(dst, dstDs))
-			send = []string{"send", srcDs + "@" + newest}
-			recv = []string{"receive", "-u", dstDs}
-		} else {
-			log.Printf("%s: replicate %s@%s..%s -> %s", j.Name(), srcDs, common, newest, where(dst, dstDs))
-			send = []string{"send", "-I", srcDs + "@" + common, srcDs + "@" + newest}
-			recv = []string{"receive", "-u", "-F", dstDs}
-		}
-		if !opt.DryRun {
-			if err := pipe(exec.Command("zfs", send...), dst.cmd("zfs", recv...)); err != nil {
-				return common, err
-			}
-		}
-		common = newest
-	}
-
-	if j.Replicate.Prune && exists && !opt.DryRun {
-		if dstNames, err = target.list(); err == nil {
-			pruneTarget(j, target, parseSnaps(dstNames), common, where(dst, dstDs))
-		}
-	}
-	return common, nil
-}
-
-func replicateBtrfs(j Job, dst runner, opt Options) (string, error) {
-	srcStore, err := sourceStore(j, opt.DryRun)
-	if err != nil {
-		return "", err
-	}
-	srcDir := srcStore.(btrfsStore).dir
-	srcNames, err := srcStore.list()
-	if err != nil {
-		return "", err
-	}
-	src := parseSnaps(srcNames)
-	if len(src) == 0 {
-		return "", nil
-	}
-
-	target := btrfsStore{r: dst, dir: j.Replicate.Target}
-	if !opt.DryRun {
-		if _, err := dst.run("mkdir", "-p", target.dir); err != nil {
-			return "", err
-		}
-	}
-	dstNames, _ := target.list()
-	dstSnaps := parseSnaps(dstNames)
-	common := newestCommon(src, dstSnaps)
-	if common == "" && len(dstSnaps) > 0 {
-		return "", fmt.Errorf("%s has autosnaps but none in common with the source; not sending (pick a new target folder)", where(dst, target.dir))
-	}
-
-	// What to send: everything after common, or just the newest at first.
-	var todo []Snap
-	if common == "" {
-		todo = src[len(src)-1:]
-	} else {
-		for i, s := range src {
-			if s.Name == common {
-				todo = src[i+1:]
-			}
-		}
-	}
-
-	parent := common
-	for _, s := range todo {
-		args := []string{"send"}
-		if parent != "" {
-			args = append(args, "-p", filepath.Join(srcDir, parent))
-			log.Printf("%s: replicate %s (from %s) -> %s", j.Name(), s.Name, parent, where(dst, target.dir))
-		} else {
-			log.Printf("%s: replicate %s (full) -> %s", j.Name(), s.Name, where(dst, target.dir))
-		}
-		args = append(args, filepath.Join(srcDir, s.Name))
-		if !opt.DryRun {
-			if err := pipe(exec.Command("btrfs", args...), dst.cmd("btrfs", "receive", target.dir)); err != nil {
-				// Don't leave a half-received subvolume behind.
-				_, _ = dst.run("btrfs", "subvolume", "delete", filepath.Join(target.dir, s.Name))
-				return parent, err
-			}
-		}
-		parent = s.Name
-	}
-
-	if j.Replicate.Prune && !opt.DryRun {
-		if dstNames, err = target.list(); err == nil {
-			pruneTarget(j, target, parseSnaps(dstNames), parent, where(dst, target.dir))
-		}
-	}
-	return parent, nil
-}
-
-// pruneTarget applies the job's keep counts on a replication target,
-// keeping base (the next incremental's parent).
-func pruneTarget(j Job, target store, snaps []Snap, base, label string) {
-	for _, s := range expired(j.Keep, snaps, map[string]bool{base: true}) {
-		log.Printf("%s: prune %s on %s", j.Name(), s.Name, label)
-		if err := target.destroy(s.Name); err != nil {
-			log.Printf("%s: prune %s on %s: %v", j.Name(), s.Name, label, err)
-		}
-	}
 }

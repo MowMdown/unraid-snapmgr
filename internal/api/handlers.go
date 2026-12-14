@@ -52,6 +52,9 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/autosnap/targets", handleAutosnapTargets)
 	mux.HandleFunc("POST /api/autosnap/run", handleAutosnapRun)
 	mux.HandleFunc("GET /api/autosnap/log", handleAutosnapLog)
+	mux.HandleFunc("GET /api/settings", handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", handleSaveSettings)
+	mux.HandleFunc("POST /api/settings/test-destination", handleTestDestination)
 	mux.HandleFunc("GET /api/zfs/pool-properties", handleZfsGetPoolProperties)
 	mux.HandleFunc("POST /api/zfs/pool-properties", handleZfsSetPoolProperty)
 

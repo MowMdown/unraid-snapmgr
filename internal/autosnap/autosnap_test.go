@@ -12,8 +12,8 @@ func at(s string) time.Time {
 
 func TestParseSnap(t *testing.T) {
 	for name, ok := range map[string]bool{
-		"autosnap_2026-12-14_12:00:00_hourly": true, // zfs/sanoid
-		"autosnap_2026-12-14_12-00-00_daily":  true, // btrfs
+		"autosnap_2026-12-14_12:00:00_hourly": true,  // zfs/sanoid
+		"autosnap_2026-12-14_12-00-00_daily":  true,  // btrfs
 		"2026-12-14_12-00-00":                 false, // manual
 		"autosnap_2026-12-14_12-00-00_bogus":  false,
 	} {
@@ -56,11 +56,11 @@ func TestExpired(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	bad := Config{Jobs: []Job{{Kind: "zfs", Dataset: "cache", Replicate: Replication{Enabled: true, Target: "b", Host: "-oProxyCommand=x"}}}}
+	bad := Config{Jobs: []Job{{Kind: "zfs", Dataset: "cache", Replicate: Replication{Enabled: true, Target: "/mnt/x"}}}}
 	if bad.Validate() == nil {
-		t.Error("host starting with - accepted")
+		t.Error("zfs target path accepted")
 	}
-	good := Config{Jobs: []Job{{Kind: "zfs", Dataset: "cache", Replicate: Replication{Enabled: true, Target: "backup/cache", Host: "root@10.0.0.5"}}}}
+	good := Config{Jobs: []Job{{Kind: "zfs", Dataset: "cache", Replicate: Replication{Enabled: true, Dest: "bob"}}}}
 	if err := good.Validate(); err != nil {
 		t.Error(err)
 	}

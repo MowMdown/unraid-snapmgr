@@ -476,3 +476,20 @@ dialog.wide .dialog-body { overflow-y: auto; flex: 1; }
   margin-top: 8px;
 }
 h2.section { font-size: 13px; margin: 22px 0 6px; color: var(--text-muted); }
+
+/* ---- settings ---- */
+
+.settings-section { margin-bottom: 26px; }
+.settings-section textarea, .settings-section input[type=text], .settings-section input[type=number] {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  width: 100%;
+}
+.settings-section textarea { min-height: 54px; resize: vertical; }
+.settings-section td { vertical-align: top; }
+.key-box { word-break: break-all; }

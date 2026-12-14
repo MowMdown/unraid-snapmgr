@@ -1,0 +1,187 @@
+// Package buddy lets two snapmgr servers back each other up over SSH.
+//
+// The sender lists "destinations" (buddy servers it sends to). The
+// receiver lists "buddies" (name + public key + quota) it accepts. Each
+// buddy key is added to root's authorized_keys with a forced command
+// (`snapmgr receive --buddy NAME`), so a sender can only list, receive and
+// prune autosnaps inside its own space on the receiver: no shell, and it
+// never chooses paths there.
+package buddy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// File locations on Unraid.
+const (
+	DefaultSettingsFile = "/boot/config/plugins/snapmgr/settings.json"
+	KeyDir              = "/boot/config/plugins/snapmgr/ssh"
+
+	Binary = "/usr/local/emhttp/plugins/snapmgr/snapmgr"
+)
+
+// AuthorizedKeysFile is root's authorized_keys (a var for tests).
+var AuthorizedKeysFile = "/root/.ssh/authorized_keys"
+
+// Destination is a buddy server this server sends to.
+type Destination struct {
+	Name string `json:"name"`
+	Host string `json:"host"` // hostname or IP; we log in as root
+	Port int    `json:"port"` // SSH port, 0 = 22
+}
+
+// Buddy is someone allowed to send backups to this server.
+type Buddy struct {
+	Name    string `json:"name"`
+	Key     string `json:"key"`     // their snapmgr public key
+	QuotaGB int    `json:"quotaGB"` // 0 = no limit
+	Enabled bool   `json:"enabled"`
+}
+
+// Receive is this server's side as a backup buddy.
+type Receive struct {
+	Enabled    bool    `json:"enabled"`
+	ZfsRoot    string  `json:"zfsRoot"`    // parent dataset for buddies, e.g. tank/buddies ("" = none)
+	BtrfsRoot  string  `json:"btrfsRoot"`  // folder on a btrfs filesystem ("" = none)
+	FolderRoot string  `json:"folderRoot"` // folder on any filesystem, hardlink copies ("" = none)
+	Buddies    []Buddy `json:"buddies"`
+}
+
+// Settings is settings.json.
+type Settings struct {
+	Destinations []Destination `json:"destinations"`
+	Receive      Receive       `json:"receive"`
+}
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$`)
+var hostRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]*$`)
+var datasetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]*$`)
+
+// Destination looks one up by name.
+func (s Settings) Destination(name string) (Destination, bool) {
+	for _, d := range s.Destinations {
+		if d.Name == name {
+			return d, true
+		}
+	}
+	return Destination{}, false
+}
+
+// Buddy looks one up by name.
+func (s Settings) Buddy(name string) (Buddy, bool) {
+	for _, b := range s.Receive.Buddies {
+		if b.Name == name {
+			return b, true
+		}
+	}
+	return Buddy{}, false
+}
+
+// Validate checks settings before they're saved.
+func (s Settings) Validate() error {
+	seen := map[string]bool{}
+	for _, d := range s.Destinations {
+		if !nameRe.MatchString(d.Name) {
+			return fmt.Errorf("destination name %q: use letters, digits, _ and - (max 40)", d.Name)
+		}
+		if seen[d.Name] {
+			return fmt.Errorf("two destinations named %q", d.Name)
+		}
+		seen[d.Name] = true
+		if !hostRe.MatchString(d.Host) {
+			return fmt.Errorf("destination %s: bad host %q", d.Name, d.Host)
+		}
+		if d.Port < 0 || d.Port > 65535 {
+			return fmt.Errorf("destination %s: bad port", d.Name)
+		}
+	}
+	r := s.Receive
+	if r.ZfsRoot != "" && (!datasetRe.MatchString(r.ZfsRoot) || strings.Contains(r.ZfsRoot, "@")) {
+		return fmt.Errorf("bad zfs dataset %q", r.ZfsRoot)
+	}
+	if r.BtrfsRoot != "" && (!strings.HasPrefix(r.BtrfsRoot, "/") || filepath.Clean(r.BtrfsRoot) == "/") {
+		return fmt.Errorf("btrfs folder must be an absolute path like /mnt/cache/buddies")
+	}
+	if r.FolderRoot != "" && (!strings.HasPrefix(r.FolderRoot, "/") || filepath.Clean(r.FolderRoot) == "/") {
+		return fmt.Errorf("folder must be an absolute path like /mnt/disk3/buddies")
+	}
+	if r.Enabled && r.ZfsRoot == "" && r.BtrfsRoot == "" && r.FolderRoot == "" {
+		return errors.New("to receive, set at least one place for buddy data")
+	}
+	seen = map[string]bool{}
+	for _, b := range r.Buddies {
+		if !nameRe.MatchString(b.Name) {
+			return fmt.Errorf("buddy name %q: use letters, digits, _ and - (max 40)", b.Name)
+		}
+		if seen[b.Name] {
+			return fmt.Errorf("two buddies named %q", b.Name)
+		}
+		seen[b.Name] = true
+		if _, err := ParseKey(b.Key); err != nil {
+			return fmt.Errorf("buddy %s: %w", b.Name, err)
+		}
+		if b.QuotaGB < 0 {
+			return fmt.Errorf("buddy %s: quota can't be negative", b.Name)
+		}
+	}
+	return nil
+}
+
+// Load reads settings; a missing file means defaults.
+func Load(path string) (Settings, error) {
+	var s Settings
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	return s, json.Unmarshal(b, &s)
+}
+
+// Save validates and writes settings atomically.
+func Save(path string, s Settings) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// RemoteName turns a source (zfs dataset, or btrfs mount + path) into the
+// single safe name it gets on a buddy, e.g. "cache/appdata" ->
+// "cache_appdata".
+func RemoteName(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
+		if !ok {
+			b[i] = '_'
+		}
+	}
+	out := strings.TrimLeft(string(b), "._-")
+	if out == "" {
+		return "root"
+	}
+	if len(out) > 200 {
+		out = out[:200]
+	}
+	return out
+}

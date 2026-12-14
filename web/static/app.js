@@ -85,7 +85,12 @@ async function refreshSidebar() {
   sidebar.innerHTML = "";
   content.innerHTML = `<div class="empty-state">Loading&hellip;</div>`;
   try {
-    if (state.fsType === "jobs") {
+    if (state.fsType === "settings") {
+      sidebarLabel.textContent = "Settings";
+      sidebar.appendChild(el("div", { class: "hint" },
+        "Back up to a buddy's server, or let buddies back up to yours. Both sides run snapmgr."));
+      await renderSettings();
+    } else if (state.fsType === "jobs") {
       sidebarLabel.textContent = "Schedules";
       sidebar.appendChild(el("div", { class: "hint" },
         "Scheduled snapshots run every 15 minutes from cron, also when this web UI is stopped. " +
@@ -545,6 +550,117 @@ function openRenameDialog({ label, oldValue, onConfirm }) {
 
 /* ---------------- schedules (autosnap jobs) ---------------- */
 
+/* ---------------- settings: destinations and buddies ---------------- */
+
+async function renderSettings() {
+  content.innerHTML = `<div class="empty-state">Loading&hellip;</div>`;
+  let resp;
+  try { resp = await api("/api/settings"); } catch (err) { content.innerHTML = ""; showError(content, err); return; }
+  const s = resp.settings;
+  content.innerHTML = "";
+  content.appendChild(el("div", { class: "toolbar" }, [
+    el("h1", {}, "Settings"),
+    el("div", { class: "spacer" }),
+    el("button", { class: "btn primary", onclick: () => save() }, "Save"),
+  ]));
+  const msg = el("div");
+  content.appendChild(msg);
+
+  // This server's key
+  content.appendChild(el("div", { class: "settings-section" }, [
+    el("h2", { class: "section" }, "This server's key"),
+    el("div", { class: "hint" }, "Give this to a buddy so they can add you on their server."),
+    el("pre", { class: "log key-box" }, resp.publicKey || resp.publicKeyError || ""),
+    el("button", { class: "btn small", onclick: () => navigator.clipboard.writeText(resp.publicKey || "") }, "Copy"),
+  ]));
+
+  // Destinations: buddies we send to
+  const destBody = el("tbody");
+  const destRow = (d) => {
+    const name = el("input", { type: "text", value: d.name || "", placeholder: "bob" });
+    const host = el("input", { type: "text", value: d.host || "", placeholder: "bob.example.com or 100.64.0.5" });
+    const port = el("input", { type: "number", value: d.port ? String(d.port) : "", placeholder: "22" });
+    const result = el("div", { class: "hint" });
+    const tr = el("tr", {}, [
+      el("td", {}, name), el("td", {}, host), el("td", {}, port),
+      el("td", {}, [el("div", { class: "row-actions" }, [
+        el("button", { class: "btn small", onclick: async () => {
+          result.textContent = "Testing\u2026 (save first if you changed anything)";
+          try {
+            const i = await api("/api/settings/test-destination", { method: "POST", body: JSON.stringify({ name: name.value.trim() }) });
+            const offers = ["zfs", "btrfs", "folder"].filter((k) => i[k]).join(", ") || "nothing";
+            const quota = i.quotaBytes ? formatBytes(i.quotaBytes) : "no limit";
+            result.textContent = `OK. Offers: ${offers}. You use ${formatBytes(i.usedBytes)} of ${quota}.`;
+          } catch (err) { result.textContent = String(err.message || err); }
+        } }, "Test"),
+        el("button", { class: "btn small danger", onclick: () => tr.remove() }, "Remove"),
+      ]), result]),
+    ]);
+    tr.read = () => ({ name: name.value.trim(), host: host.value.trim(), port: parseInt(port.value, 10) || 0 });
+    return tr;
+  };
+  for (const d of s.destinations) destBody.appendChild(destRow(d));
+  content.appendChild(el("div", { class: "settings-section" }, [
+    el("h2", { class: "section" }, "Send to (your buddies' servers)"),
+    el("div", { class: "hint" }, "We log in as root with this server's key. The buddy must add that key on their side first."),
+    el("table", {}, [el("thead", {}, el("tr", {}, ["Name", "Host", "SSH port", ""].map((h) => el("th", {}, h)))), destBody]),
+    el("button", { class: "btn small", onclick: () => destBody.appendChild(destRow({})) }, "+ Add destination"),
+  ]));
+
+  // Receive: buddies that send to us
+  const rcv = s.receive;
+  const enabled = el("input", { type: "checkbox" });
+  enabled.checked = !!rcv.enabled;
+  const zfsRoot = el("input", { type: "text", value: rcv.zfsRoot || "", placeholder: "tank/buddies (empty = don't offer)" });
+  const btrfsRoot = el("input", { type: "text", value: rcv.btrfsRoot || "", placeholder: "/mnt/cache/buddies (empty = don't offer)" });
+  const folderRoot = el("input", { type: "text", value: rcv.folderRoot || "", placeholder: "/mnt/disk3/buddies (empty = don't offer)" });
+  const buddyBody = el("tbody");
+  const buddyRow = (b) => {
+    const name = el("input", { type: "text", value: b.name || "", placeholder: "alice" });
+    const key = el("textarea", { placeholder: "ssh-ed25519 AAAA\u2026 snapmgr@theirserver" });
+    key.value = b.key || "";
+    const quota = el("input", { type: "number", min: "0", value: String(b.quotaGB || 0) });
+    const on = el("input", { type: "checkbox" });
+    on.checked = b.enabled !== false;
+    const used = resp.usage && resp.usage[b.name] !== undefined ? formatBytes(resp.usage[b.name]) : "\u2013";
+    const tr = el("tr", {}, [
+      el("td", {}, name), el("td", {}, key), el("td", {}, [quota, el("div", { class: "hint" }, `used ${used}`)]),
+      el("td", {}, on),
+      el("td", {}, el("button", { class: "btn small danger", onclick: () => tr.remove() }, "Remove")),
+    ]);
+    tr.read = () => ({ name: name.value.trim(), key: key.value.trim(), quotaGB: parseInt(quota.value, 10) || 0, enabled: on.checked });
+    return tr;
+  };
+  for (const b of rcv.buddies) buddyBody.appendChild(buddyRow(b));
+  const field = (label, input, hint) => el("div", { class: "field" }, [el("label", {}, label), input, hint ? el("div", { class: "hint" }, hint) : null]);
+  content.appendChild(el("div", { class: "settings-section" }, [
+    el("h2", { class: "section" }, "Receive from buddies"),
+    el("div", { class: "field checkbox" }, [enabled, el("label", {}, "Accept backups from the buddies below")]),
+    field("zfs dataset for buddy data", zfsRoot, "zfs senders get native sends here (encrypted datasets stay encrypted)."),
+    field("btrfs folder for buddy data", btrfsRoot, "btrfs senders get native sends here."),
+    field("Folder on any filesystem", folderRoot, "Fallback for everyone else: rsync with hardlink copies."),
+    el("div", { class: "hint" }, "Senders use the best match: same filesystem first, then rsync into zfs/btrfs snapshots, then the folder."),
+    el("table", {}, [el("thead", {}, el("tr", {}, ["Buddy", "Their key", "Quota (GB, 0 = none)", "On", ""].map((h) => el("th", {}, h)))), buddyBody]),
+    el("button", { class: "btn small", onclick: () => buddyBody.appendChild(buddyRow({})) }, "+ Add buddy"),
+  ]));
+
+  async function save() {
+    const body = {
+      destinations: [...destBody.children].map((tr) => tr.read()).filter((d) => d.name || d.host),
+      receive: {
+        enabled: enabled.checked, zfsRoot: zfsRoot.value.trim(), btrfsRoot: btrfsRoot.value.trim(),
+        folderRoot: folderRoot.value.trim(),
+        buddies: [...buddyBody.children].map((tr) => tr.read()).filter((b) => b.name || b.key),
+      },
+    };
+    msg.innerHTML = "";
+    try {
+      await api("/api/settings", { method: "PUT", body: JSON.stringify(body) });
+      msg.appendChild(el("div", { class: "hint" }, "Saved."));
+    } catch (err) { showError(msg, err); }
+  }
+}
+
 const PERIODS = ["frequent", "hourly", "daily", "weekly", "monthly", "yearly"];
 const jobKey = (j) => j.kind === "zfs" ? `zfs:${j.dataset}` : `btrfs:${j.mount}/${j.path}`;
 
@@ -594,10 +710,11 @@ async function renderJobs() {
 
   const tbody = el("tbody");
   for (const { target, job } of rows) {
-    const j = job || { ...target, enabled: false, recursive: false, keep: { ...jobsResp.defaultKeep },
-      replicate: { enabled: false, host: "", port: 0, target: "", prune: false } };
+    const j = job || { kind: target.kind, mount: target.mount || "", path: target.path || "", dataset: target.dataset || "",
+      enabled: false, recursive: false, keep: { ...jobsResp.defaultKeep },
+      replicate: { enabled: false, dest: "", target: "", prune: false } };
     const repl = j.replicate && j.replicate.enabled
-      ? `\u2192 ${j.replicate.host ? j.replicate.host + ":" : ""}${j.replicate.target}` : "\u2013";
+      ? `\u2192 ${j.replicate.dest ? "buddy " + j.replicate.dest : j.replicate.target}` : "\u2013";
     tbody.appendChild(el("tr", {}, [
       el("td", { class: "path" }, [
         target ? target.label : (j.kind === "zfs" ? j.dataset : `${j.mount} : /${j.path}`),
@@ -608,7 +725,7 @@ async function renderJobs() {
       el("td", {}, job ? keepSummary(j.keep) : "\u2013"),
       el("td", { class: "path" }, job ? repl : "\u2013"),
       el("td", {}, el("div", { class: "row-actions" }, [
-        el("button", { class: "btn small", onclick: () => openJobDialog(j, async (updated) => {
+        el("button", { class: "btn small", onclick: () => openJobDialog(j, jobsResp.destinations || [], async (updated) => {
           const others = jobs.filter((x) => jobKey(x) !== jobKey(j));
           await save([...others, updated]);
         }) }, job ? "Edit" : "Set up"),
@@ -642,7 +759,7 @@ async function renderJobs() {
   loadLog();
 }
 
-function openJobDialog(job, onSave) {
+function openJobDialog(job, destinations, onSave) {
   const dlg = document.getElementById("dlg-job");
   const body = document.getElementById("dlg-job-body");
   const form = dlg.querySelector("form");
@@ -682,15 +799,25 @@ function openJobDialog(job, onSave) {
   body.appendChild(el("h2", { class: "section" }, "Replication"));
   const [repRow, repEnabled] = checkbox("Send snapshots to another pool, disk or server", rep.enabled);
   body.appendChild(repRow);
-  const [hostRow, host] = text("SSH host (empty = this server)", rep.host, "root@10.0.0.5");
-  const [portRow, port] = text("SSH port (empty = 22)", rep.port ? String(rep.port) : "", "22");
+  const dest = el("select", {}, [
+    el("option", { value: "" }, "A pool or disk on this server"),
+    ...destinations.map((d) => el("option", { value: d.name }, `Buddy: ${d.name} (${d.host})`)),
+  ]);
+  dest.value = rep.dest || "";
+  const destRow = el("div", { class: "field" }, [el("label", {}, "Send to"), dest]);
   const [targetRow, target] = job.kind === "zfs"
     ? text("Target dataset", rep.target, "backup/" + job.dataset.split("/").pop())
     : text("Target folder (on a btrfs filesystem)", rep.target, "/mnt/disk2/backups/" + job.path.split("/").pop());
   const [pruneRow, prune] = checkbox("Prune the target with the same keep counts", rep.prune);
-  const repFields = el("div", { class: "dialog-body", style: "padding:0" }, [hostRow, portRow, targetRow, pruneRow,
-    el("div", { class: "hint" }, "Remote targets use this server's root SSH key (no password prompt). " +
-      "The first send is a full copy of the newest snapshot; later ones are incremental.")]);
+  const buddyHint = el("div", { class: "hint" },
+    "The buddy decides where it's stored. Add buddies in the Settings tab.");
+  const repFields = el("div", { class: "dialog-body", style: "padding:0" }, [destRow, targetRow, buddyHint, pruneRow]);
+  const showTarget = () => {
+    targetRow.style.display = dest.value ? "none" : "";
+    buddyHint.style.display = dest.value ? "" : "none";
+  };
+  dest.onchange = showTarget;
+  showTarget();
   body.appendChild(repFields);
   const toggle = () => { repFields.style.display = repEnabled.checked ? "" : "none"; };
   repEnabled.onchange = toggle;
@@ -706,8 +833,8 @@ function openJobDialog(job, onSave) {
       recursive: recursive ? recursive.checked : false,
       enabled: enabled.checked, keep,
       replicate: {
-        enabled: repEnabled.checked, host: host.value.trim(), port: parseInt(port.value, 10) || 0,
-        target: target.value.trim(), prune: prune.checked,
+        enabled: repEnabled.checked, dest: dest.value,
+        target: dest.value ? "" : target.value.trim(), prune: prune.checked,
       },
     };
     try {
