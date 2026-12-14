@@ -525,3 +525,14 @@ button.fold:hover .ch { border-color: currentColor; }
 @media (prefers-reduced-motion: reduce) { .fold .ch::before, .fold .ch::after { transition: none; } }
 
 .usage-bar.wide { max-width: 360px; margin: 6px 0 14px; }
+
+/* ---- our own confirm window and notices ---- */
+
+.ask-message { white-space: pre-line; max-width: 480px; }
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  max-width: min(640px, 90vw); padding: 10px 16px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .4); z-index: 1000; transition: opacity .4s ease;
+}
+.toast.gone { opacity: 0; }

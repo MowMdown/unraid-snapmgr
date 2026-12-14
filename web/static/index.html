@@ -69,6 +69,16 @@
     </form>
   </dialog>
 
+  <!-- Our own confirm / message window (instead of the browser's) -->
+  <dialog id="dlg-ask">
+    <div class="dialog-header" id="dlg-ask-title"></div>
+    <div class="dialog-body ask-message" id="dlg-ask-body"></div>
+    <div class="dialog-footer">
+      <button type="button" class="btn" id="dlg-ask-cancel">Cancel</button>
+      <button type="button" class="btn primary" id="dlg-ask-ok">OK</button>
+    </div>
+  </dialog>
+
   <!-- Snapshot job editor -->
   <dialog id="dlg-job" class="wide">
     <form method="dialog">

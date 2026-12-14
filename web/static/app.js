@@ -47,6 +47,38 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+// ask shows our own confirm window and resolves true (OK) or false.
+// opts: title, ok (button label), danger (red OK, Cancel focused), cancel
+// (label, or null for a message with just OK).
+function ask(message, { title = "Are you sure?", ok = "OK", danger = false, cancel = "Cancel" } = {}) {
+  return new Promise((resolve) => {
+    const dlg = document.getElementById("dlg-ask");
+    const okBtn = document.getElementById("dlg-ask-ok");
+    const cancelBtn = document.getElementById("dlg-ask-cancel");
+    document.getElementById("dlg-ask-title").textContent = title;
+    document.getElementById("dlg-ask-body").textContent = message;
+    okBtn.textContent = ok;
+    okBtn.className = "btn " + (danger ? "danger" : "primary");
+    cancelBtn.textContent = cancel || "";
+    cancelBtn.hidden = !cancel;
+    const done = (v) => { dlg.close(); resolve(v); };
+    okBtn.onclick = () => done(true);
+    cancelBtn.onclick = () => done(false);
+    dlg.oncancel = (e) => { e.preventDefault(); done(false); }; // Esc
+    dlg.showModal();
+    (danger && cancel ? cancelBtn : okBtn).focus();
+  });
+}
+
+// note shows a short message at the bottom of the page for a few seconds
+// (no popup: only destructive actions ask first).
+function note(message, seconds = 5) {
+  const t = el("div", { class: "toast" }, message);
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add("gone"), seconds * 1000);
+  setTimeout(() => t.remove(), seconds * 1000 + 400);
+}
+
 function showError(container, err) {
   container.prepend(el("div", { class: "error-banner" }, `\u26a0 ${err.message || err}`));
 }
@@ -212,7 +244,7 @@ async function openSendDialog(src) {
     try {
       await api("/api/send", { method: "POST", body: JSON.stringify(request(false)) });
       close();
-      alert("Sending. Watch the log in the Schedules tab.");
+      note("Sending. Watch the log in the Schedules tab.");
     } catch (err) { showError(body, err); }
   };
   form.addEventListener("submit", onSubmit);
@@ -275,7 +307,7 @@ async function openRestoreElsewhere(d, backup, snap) {
     try {
       await api("/api/restore", { method: "POST", body: JSON.stringify(req) });
       close();
-      alert("Restoring. Watch the log in the Schedules tab.");
+      note("Restoring. Watch the log in the Schedules tab.");
     } catch (err) { showError(body, err); }
   };
   form.addEventListener("submit", onSubmit);
@@ -345,17 +377,16 @@ function renderBuddyInventory(d, dests, inv) {
     const to = src.kind === "zfs"
       ? `a new dataset ${src.dataset}_${restoreName(snap)}`
       : `${src.mount}/.snapshots/${src.path}/${restoreName(snap)}`;
-    if (!confirm(`Copy ${snap} back from ${d.name} to ${to}?\n\nNothing existing is changed.`)) return;
     try {
       await api("/api/restore", { method: "POST", body: JSON.stringify({ dest: d.name, kind: src.kind,
         mount: src.mount || "", path: src.path || "", dataset: src.dataset || "", snap }) });
-      alert("Restoring. Watch the log in the Schedules tab.");
+      note(`Restoring to ${to}. Watch the log in the Schedules tab.`, 8);
     } catch (err) { showError(content, err); }
   };
   const remove = async (name, snap) => {
     const what = snap ? `snapshot ${snap} of ${name}` : `the whole backup ${name} (all its snapshots)`;
-    if (!confirm(`Delete ${what} on ${d.name}? This can't be undone.\n\n` +
-      "If a schedule still sends it here, it comes back on the next run.")) return;
+    if (!await ask(`Delete ${what} on ${d.name}? This can't be undone.\n\n` +
+      "If a schedule still sends it here, it comes back on the next run.", { title: "Delete at buddy", ok: "Delete", danger: true })) return;
     try {
       await api("/api/buddies/delete", { method: "POST", body: JSON.stringify({ dest: d.name, store: inv.store, name, snap: snap || "" }) });
       selectBuddy(d, dests);
@@ -545,7 +576,6 @@ function renderBtrfsSubvolumes(fs, subs) {
     sendButtonBtrfs(fs, sv),
     el("button", { class: "btn small", onclick: () => openPropertiesDialog({ kind: "btrfs", target: sv.absPath, label: "/" + sv.path }) }, "Properties"),
     sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small", onclick: async () => {
-      if (!confirm(`Set /${sv.path} (id ${sv.id}) as the default subvolume for ${fs.mountpoint}?`)) return;
       try {
         await api("/api/btrfs/set-default", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, id: sv.id }) });
         reload();
@@ -559,7 +589,7 @@ function renderBtrfsSubvolumes(fs, subs) {
       },
     }) }, "Rename"),
     el("button", { class: "btn small danger", onclick: async () => {
-      if (!confirm(`Delete ${sv.isSnapshot ? "snapshot" : "subvolume"} /${sv.path}? This cannot be undone.`)) return;
+      if (!await ask(`Delete ${sv.isSnapshot ? "snapshot" : "subvolume"} /${sv.path}? This can't be undone.`, { title: "Delete", ok: "Delete", danger: true })) return;
       try {
         await api("/api/btrfs/subvolumes", { method: "DELETE", body: JSON.stringify({ absPath: sv.absPath }) });
         reload();
@@ -712,7 +742,7 @@ function renderZfsDatasets(pool) {
       },
     }) }, "Rename"),
     el("button", { class: "btn small danger", onclick: async () => {
-      if (!confirm(`Destroy dataset ${ds.name}? This fails if it has child datasets or snapshots, but succeeds immediately otherwise -- this cannot be undone.`)) return;
+      if (!await ask(`Destroy dataset ${ds.name}? This can't be undone.\n\nIt fails if the dataset has child datasets or snapshots.`, { title: "Destroy dataset", ok: "Destroy", danger: true })) return;
       try {
         await api("/api/zfs/datasets", { method: "DELETE", body: JSON.stringify({ name: ds.name }) });
         selectZfsPool(pool);
@@ -733,7 +763,7 @@ function renderZfsDatasets(pool) {
       },
     }) }, "Rename"),
     el("button", { class: "btn small danger", onclick: async () => {
-      if (!confirm(`Destroy snapshot ${sn.name}? This cannot be undone.`)) return;
+      if (!await ask(`Destroy snapshot ${sn.name}? This can't be undone.`, { title: "Destroy snapshot", ok: "Destroy", danger: true })) return;
       try {
         await api("/api/zfs/snapshots", { method: "DELETE", body: JSON.stringify({ name: sn.name }) });
         state.zfs.snaps.delete(ds.name);
@@ -1130,7 +1160,7 @@ async function renderJobs() {
           } catch (err) { showError(content, err); }
         } }, "Run now") : null,
         job ? el("button", { class: "btn small danger", onclick: async () => {
-          if (!confirm(`Remove the schedule for ${jobKey(j)}? Existing snapshots stay.`)) return;
+          if (!await ask(`Remove the schedule for ${jobKey(j)}? Existing snapshots stay.`, { title: "Remove schedule", ok: "Remove", danger: true })) return;
           try { await save(jobs.filter((x) => jobKey(x) !== jobKey(j))); } catch (err) { showError(content, err); }
         } }, "Remove") : null,
       ])),
@@ -1283,14 +1313,13 @@ function openConvertDialog({ what, root, nested, list, convert, done }) {
           ? el("span", { class: "badge" }, `already a ${what}`)
           : el("button", { class: "btn small primary", onclick: async (e) => {
               if (busy) return;
-              if (!confirm(`Convert ${root}/${sub} to a ${what}?\n\nThe data is copied into the new ${what}. The original stays as ${sub}.snapmgr-old until you delete it. Make sure nothing is using it.`)) return;
               busy = true;
               e.target.textContent = "Converting\u2026";
               try {
                 const res = await convert(sub);
                 busy = false;
                 dlg.close();
-                alert(`Converted. The original is kept at:\n${res.old}\n\nCheck the new ${what}, then delete that folder to free the space.`);
+                note(`Converted. The original is kept at ${res.old}: check the new ${what}, then delete that folder.`, 12);
                 done();
               } catch (err) {
                 busy = false;
