@@ -16,6 +16,7 @@
     <nav class="tabs">
       <button data-fs="btrfs" class="active"><span class="dot"></span>Btrfs</button>
       <button data-fs="zfs"><span class="dot"></span>ZFS</button>
+      <button data-fs="jobs"><span class="dot"></span>Schedules</button>
     </nav>
 
     <main>
@@ -37,6 +38,18 @@
       <div class="dialog-footer">
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary" id="dlg-snapshot-confirm">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Snapshot job editor -->
+  <dialog id="dlg-job" class="wide">
+    <form method="dialog">
+      <div class="dialog-header" id="dlg-job-title">Snapshot schedule</div>
+      <div class="dialog-body" id="dlg-job-body"></div>
+      <div class="dialog-footer">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
       </div>
     </form>
   </dialog>

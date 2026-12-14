@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14">
-<!ENTITY md5       "bad4fbf8b8756cf29e96e9848eddc5c7">
+<!ENTITY version   "2026.12.14d">
+<!ENTITY md5       "904f15dbc6368acd55305d43f30a9ce3">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,6 +13,12 @@
 
 <CHANGES>
 ###&version;
+- build.sh: escape changelog for XML and validate the plg
+- build.sh: escape changelog for XML and validate the plg
+- Property editor: dropdown-only for fixed value sets
+- btrfs snapshots go to .snapshots/&lt;path&gt;/&lt;timestamp&gt; at the root
+- Convert a folder into a btrfs subvolume or zfs dataset
+- Read and edit all btrfs/zfs properties, add pool properties
 - Crop icon to content and shrink to 256px
 - Fix btrfs paths, rework plugin page, drop token, release to GitHub
 - Import existing snapmgr source
@@ -40,6 +46,11 @@ if [ ! -f /boot/config/plugins/&name;/&name;.cfg ]; then
   printf 'SERVICE="disable"\nPORT="7890"\n' > /boot/config/plugins/&name;/&name;.cfg
 fi
 
+# Scheduled snapshots: every 15 minutes, also when the web UI is stopped.
+echo '# snapmgr scheduled snapshots' > /boot/config/plugins/&name;/&name;.cron
+echo '*/15 * * * * /usr/local/emhttp/plugins/snapmgr/snapmgr autosnap >/dev/null 2>&amp;1' >> /boot/config/plugins/&name;/&name;.cron
+/usr/local/sbin/update_cron
+
 # Start now if enabled and the array is already up; otherwise the
 # "started" event does it.
 if grep -q 'mdState="STARTED"' /var/local/emhttp/var.ini 2>/dev/null; then
@@ -55,8 +66,10 @@ echo "snapmgr &version; installed"
 &emhttp;/scripts/stop
 rm -rf &emhttp;
 rm -f /boot/config/plugins/&name;/&name;-*.tgz
-rm -f /var/log/snapmgr.log
-echo "snapmgr removed (settings kept in /boot/config/plugins/&name;)"
+rm -f /var/log/snapmgr.log /var/log/snapmgr-autosnap.log*
+rm -f /boot/config/plugins/&name;/&name;.cron
+/usr/local/sbin/update_cron
+echo "snapmgr removed (settings and jobs kept in /boot/config/plugins/&name;)"
 </INLINE>
 </FILE>
 </PLUGIN>

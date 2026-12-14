@@ -73,7 +73,7 @@ document.querySelectorAll("nav.tabs button").forEach((btn) => {
     state.fsType = btn.dataset.fs;
     document.documentElement.style.setProperty(
       "--accent-current",
-      state.fsType === "btrfs" ? "var(--btrfs)" : "var(--zfs)"
+      state.fsType === "zfs" ? "var(--zfs)" : "var(--btrfs)"
     );
     refreshSidebar();
   });
@@ -85,7 +85,13 @@ async function refreshSidebar() {
   sidebar.innerHTML = "";
   content.innerHTML = `<div class="empty-state">Loading&hellip;</div>`;
   try {
-    if (state.fsType === "btrfs") {
+    if (state.fsType === "jobs") {
+      sidebarLabel.textContent = "Schedules";
+      sidebar.appendChild(el("div", { class: "hint" },
+        "Scheduled snapshots run every 15 minutes from cron, also when this web UI is stopped. " +
+        "Only autosnap_* snapshots are ever pruned."));
+      await renderJobs();
+    } else if (state.fsType === "btrfs") {
       sidebarLabel.textContent = "Btrfs filesystems";
       const fss = await api("/api/btrfs/filesystems");
       state.btrfs.filesystems = fss || [];
@@ -532,6 +538,183 @@ function openRenameDialog({ label, oldValue, onConfirm }) {
     } catch (err) {
       showError(body, err);
     }
+  };
+  form.addEventListener("submit", onSubmit);
+  dlg.querySelector("[data-close]").onclick = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };
+}
+
+/* ---------------- schedules (autosnap jobs) ---------------- */
+
+const PERIODS = ["frequent", "hourly", "daily", "weekly", "monthly", "yearly"];
+const jobKey = (j) => j.kind === "zfs" ? `zfs:${j.dataset}` : `btrfs:${j.mount}/${j.path}`;
+
+function keepSummary(k) {
+  const short = { frequent: "15m", hourly: "h", daily: "d", weekly: "w", monthly: "m", yearly: "y" };
+  const parts = PERIODS.filter((p) => k[p] > 0).map((p) => `${k[p]}${short[p]}`);
+  return parts.length ? parts.join(" ") : "nothing";
+}
+
+async function renderJobs() {
+  content.innerHTML = `<div class="empty-state">Loading&hellip;</div>`;
+  let jobsResp, targetsResp;
+  try {
+    [jobsResp, targetsResp] = await Promise.all([api("/api/autosnap/jobs"), api("/api/autosnap/targets")]);
+  } catch (err) { content.innerHTML = ""; showError(content, err); return; }
+  const jobs = jobsResp.jobs || [];
+  const byKey = new Map(jobs.map((j) => [jobKey(j), j]));
+
+  // One row per subvolume/dataset, plus jobs whose target is gone.
+  const rows = targetsResp.targets.map((t) => ({ target: t, job: byKey.get(jobKey(t)) }));
+  const known = new Set(targetsResp.targets.map(jobKey));
+  for (const j of jobs) if (!known.has(jobKey(j))) rows.push({ target: null, job: j });
+
+  async function save(newJobs) {
+    await api("/api/autosnap/jobs", { method: "PUT", body: JSON.stringify({ jobs: newJobs }) });
+    renderJobs();
+  }
+
+  content.innerHTML = "";
+  const output = el("pre", { class: "log" }, "");
+  content.appendChild(el("div", { class: "toolbar" }, [
+    el("h1", {}, "Snapshot schedules"),
+    el("div", { class: "spacer" }),
+    el("button", { class: "btn", onclick: async () => {
+      output.textContent = "Dry run\u2026";
+      try { output.textContent = (await api("/api/autosnap/run", { method: "POST", body: JSON.stringify({ dryRun: true }) })).output || "(no output)"; }
+      catch (err) { output.textContent = String(err.message || err); }
+    } }, "Dry run"),
+    el("button", { class: "btn primary", onclick: async () => {
+      try {
+        await api("/api/autosnap/run", { method: "POST", body: JSON.stringify({ dryRun: false }) });
+        output.textContent = "Started. Refresh the log below in a moment.";
+      } catch (err) { showError(content, err); }
+    } }, "Run now"),
+  ]));
+  for (const e of targetsResp.errors || []) showError(content, new Error(e));
+
+  const tbody = el("tbody");
+  for (const { target, job } of rows) {
+    const j = job || { ...target, enabled: false, recursive: false, keep: { ...jobsResp.defaultKeep },
+      replicate: { enabled: false, host: "", port: 0, target: "", prune: false } };
+    const repl = j.replicate && j.replicate.enabled
+      ? `\u2192 ${j.replicate.host ? j.replicate.host + ":" : ""}${j.replicate.target}` : "\u2013";
+    tbody.appendChild(el("tr", {}, [
+      el("td", { class: "path" }, [
+        target ? target.label : (j.kind === "zfs" ? j.dataset : `${j.mount} : /${j.path}`),
+        target ? null : el("span", { class: "badge unreachable" }, "missing"),
+      ]),
+      el("td", {}, el("span", { class: "badge" }, j.kind)),
+      el("td", {}, job && job.enabled ? el("span", { class: "badge snapshot" }, "on") : el("span", { class: "badge ro" }, "off")),
+      el("td", {}, job ? keepSummary(j.keep) : "\u2013"),
+      el("td", { class: "path" }, job ? repl : "\u2013"),
+      el("td", {}, el("div", { class: "row-actions" }, [
+        el("button", { class: "btn small", onclick: () => openJobDialog(j, async (updated) => {
+          const others = jobs.filter((x) => jobKey(x) !== jobKey(j));
+          await save([...others, updated]);
+        }) }, job ? "Edit" : "Set up"),
+        job ? el("button", { class: "btn small danger", onclick: async () => {
+          if (!confirm(`Remove the schedule for ${jobKey(j)}? Existing snapshots stay.`)) return;
+          try { await save(jobs.filter((x) => jobKey(x) !== jobKey(j))); } catch (err) { showError(content, err); }
+        } }, "Remove") : null,
+      ])),
+    ]));
+  }
+  content.appendChild(el("table", {}, [
+    el("thead", {}, el("tr", {}, ["Subvolume / dataset", "Type", "Schedule", "Keep", "Replicate to", ""].map((h) => el("th", {}, h)))),
+    tbody,
+  ]));
+
+  content.appendChild(el("h2", { class: "section" }, "Output"));
+  content.appendChild(output);
+  content.appendChild(el("h2", { class: "section" }, [
+    "Log ",
+    el("button", { class: "btn small", onclick: () => loadLog() }, "Refresh"),
+  ]));
+  const logEl = el("pre", { class: "log" }, "");
+  content.appendChild(logEl);
+  async function loadLog() {
+    try {
+      const r = await api("/api/autosnap/log?lines=200");
+      logEl.textContent = r.log || "(empty: no runs yet)";
+      logEl.scrollTop = logEl.scrollHeight;
+    } catch (err) { logEl.textContent = String(err.message || err); }
+  }
+  loadLog();
+}
+
+function openJobDialog(job, onSave) {
+  const dlg = document.getElementById("dlg-job");
+  const body = document.getElementById("dlg-job-body");
+  const form = dlg.querySelector("form");
+  document.getElementById("dlg-job-title").textContent =
+    `Schedule \u2014 ${job.kind === "zfs" ? job.dataset : job.mount + " : /" + job.path}`;
+  body.innerHTML = "";
+
+  const checkbox = (label, checked) => {
+    const input = el("input", { type: "checkbox" });
+    input.checked = !!checked;
+    return [el("div", { class: "field checkbox" }, [input, el("label", {}, label)]), input];
+  };
+  const text = (label, value, placeholder) => {
+    const input = el("input", { type: "text", value: value || "", placeholder: placeholder || "" });
+    return [el("div", { class: "field" }, [el("label", {}, label), input]), input];
+  };
+
+  const [enabledRow, enabled] = checkbox("Enabled", job.enabled);
+  body.appendChild(enabledRow);
+
+  const keepInputs = {};
+  body.appendChild(el("div", { class: "hint" }, "How many to keep of each. 0 = don't take any (and prune existing ones of that kind)."));
+  body.appendChild(el("div", { class: "keep-grid" }, PERIODS.map((p) => {
+    const input = el("input", { type: "number", min: "0", max: "10000", value: String(job.keep[p] || 0) });
+    keepInputs[p] = input;
+    return el("div", { class: "field" }, [el("label", {}, p === "frequent" ? "15 min" : p), input]);
+  })));
+
+  let recursive = null;
+  if (job.kind === "zfs") {
+    const [row, input] = checkbox("Include child datasets (zfs snapshot -r)", job.recursive);
+    body.appendChild(row);
+    recursive = input;
+  }
+
+  const rep = job.replicate || {};
+  body.appendChild(el("h2", { class: "section" }, "Replication"));
+  const [repRow, repEnabled] = checkbox("Send snapshots to another pool, disk or server", rep.enabled);
+  body.appendChild(repRow);
+  const [hostRow, host] = text("SSH host (empty = this server)", rep.host, "root@10.0.0.5");
+  const [portRow, port] = text("SSH port (empty = 22)", rep.port ? String(rep.port) : "", "22");
+  const [targetRow, target] = job.kind === "zfs"
+    ? text("Target dataset", rep.target, "backup/" + job.dataset.split("/").pop())
+    : text("Target folder (on a btrfs filesystem)", rep.target, "/mnt/disk2/backups/" + job.path.split("/").pop());
+  const [pruneRow, prune] = checkbox("Prune the target with the same keep counts", rep.prune);
+  const repFields = el("div", { class: "dialog-body", style: "padding:0" }, [hostRow, portRow, targetRow, pruneRow,
+    el("div", { class: "hint" }, "Remote targets use this server's root SSH key (no password prompt). " +
+      "The first send is a full copy of the newest snapshot; later ones are incremental.")]);
+  body.appendChild(repFields);
+  const toggle = () => { repFields.style.display = repEnabled.checked ? "" : "none"; };
+  repEnabled.onchange = toggle;
+  toggle();
+
+  dlg.showModal();
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    const keep = {};
+    for (const p of PERIODS) keep[p] = Math.max(0, parseInt(keepInputs[p].value, 10) || 0);
+    const updated = {
+      kind: job.kind, mount: job.mount || "", path: job.path || "", dataset: job.dataset || "",
+      recursive: recursive ? recursive.checked : false,
+      enabled: enabled.checked, keep,
+      replicate: {
+        enabled: repEnabled.checked, host: host.value.trim(), port: parseInt(port.value, 10) || 0,
+        target: target.value.trim(), prune: prune.checked,
+      },
+    };
+    try {
+      await onSave(updated);
+      dlg.close();
+      form.removeEventListener("submit", onSubmit);
+    } catch (err) { showError(body, err); }
   };
   form.addEventListener("submit", onSubmit);
   dlg.querySelector("[data-close]").onclick = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };

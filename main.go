@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"snapmgr/internal/api"
+	"snapmgr/internal/autosnap"
 	"snapmgr/internal/btrfs"
 )
 
@@ -21,6 +22,14 @@ import (
 var staticFiles embed.FS
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "autosnap" {
+		// Run from cron: take, replicate and prune scheduled snapshots.
+		jobs := os.Getenv("SNAPMGR_JOBS")
+		if jobs == "" {
+			jobs = autosnap.DefaultJobsFile
+		}
+		os.Exit(autosnap.Main(os.Args[2:], jobs, autosnap.DefaultLogFile))
+	}
 	addr := flag.String("addr", ":7890", "address to listen on, e.g. :7890 or 127.0.0.1:7890")
 	flag.Parse()
 

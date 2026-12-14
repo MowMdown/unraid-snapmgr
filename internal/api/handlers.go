@@ -47,6 +47,11 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("POST /api/btrfs/convert", handleBtrfsConvert)
 	mux.HandleFunc("GET /api/zfs/folders", handleZfsFolders)
 	mux.HandleFunc("POST /api/zfs/convert", handleZfsConvert)
+	mux.HandleFunc("GET /api/autosnap/jobs", handleAutosnapGetJobs)
+	mux.HandleFunc("PUT /api/autosnap/jobs", handleAutosnapSaveJobs)
+	mux.HandleFunc("GET /api/autosnap/targets", handleAutosnapTargets)
+	mux.HandleFunc("POST /api/autosnap/run", handleAutosnapRun)
+	mux.HandleFunc("GET /api/autosnap/log", handleAutosnapLog)
 	mux.HandleFunc("GET /api/zfs/pool-properties", handleZfsGetPoolProperties)
 	mux.HandleFunc("POST /api/zfs/pool-properties", handleZfsSetPoolProperty)
 

@@ -333,14 +333,11 @@ func CreateSnapshot(sourceAbsPath, destAbsPath string, readonly bool) error {
 // holds all snapshots: SnapshotDir/<source path>/<timestamp>.
 const SnapshotDir = ".snapshots"
 
-// SnapshotToStore snapshots src (a path under top) into
-// top/.snapshots/<path of src>/<timestamp> and returns the new path.
-// .snapshots is created as a subvolume the first time, so snapshots of
-// the top level don't pull it in.
-func SnapshotToStore(top, src string, readonly bool) (string, error) {
-	rel, err := filepath.Rel(top, src)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return "", fmt.Errorf("%s is not a subvolume under %s", src, top)
+// EnsureSnapshotDir returns top/.snapshots/<rel>, creating .snapshots as
+// a subvolume and <rel> as plain folders when missing.
+func EnsureSnapshotDir(top, rel string) (string, error) {
+	if rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("bad subvolume path %q", rel)
 	}
 	if rel == SnapshotDir || strings.HasPrefix(rel, SnapshotDir+"/") {
 		return "", fmt.Errorf("can't snapshot inside %s", SnapshotDir)
@@ -353,6 +350,22 @@ func SnapshotToStore(top, src string, readonly bool) (string, error) {
 	}
 	dir := filepath.Join(store, rel)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// SnapshotToStore snapshots src (a path under top) into
+// top/.snapshots/<path of src>/<timestamp> and returns the new path.
+// .snapshots is created as a subvolume the first time, so snapshots of
+// the top level don't pull it in.
+func SnapshotToStore(top, src string, readonly bool) (string, error) {
+	rel, err := filepath.Rel(top, src)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("%s is not a subvolume under %s", src, top)
+	}
+	dir, err := EnsureSnapshotDir(top, rel)
+	if err != nil {
 		return "", err
 	}
 	dest := filepath.Join(dir, time.Now().Format("2006-01-02_15-04-05"))

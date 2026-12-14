@@ -1,0 +1,42 @@
+Menu="snapmgr:1"
+Title="Settings"
+---
+<?php
+$cfg     = parse_plugin_cfg("snapmgr");
+$service = $cfg['SERVICE'] ?? "disable";
+$port    = (isset($cfg['PORT']) && ctype_digit($cfg['PORT'])) ? $cfg['PORT'] : "7890";
+$running = trim(shell_exec("pidof snapmgr") ?? "") !== "";
+$version = trim(@file_get_contents("/usr/local/emhttp/plugins/snapmgr/VERSION") ?: "");
+
+// The IP this request came in on: snapmgr listens on all interfaces.
+$ip = $_SERVER['SERVER_ADDR'] ?? "";
+if (strpos($ip, ':') !== false) $ip = "[$ip]";
+?>
+<form markdown="1" name="snapmgr_settings" method="POST" action="/update.php" target="progressFrame">
+<input type="hidden" name="#file" value="snapmgr/snapmgr.cfg">
+<input type="hidden" name="#command" value="/usr/local/emhttp/plugins/snapmgr/scripts/start">
+
+_(Enable Snapmgr)_:
+: <select name="SERVICE">
+  <?=mk_option($service, "disable", _("No"))?>
+  <?=mk_option($service, "enable", _("Yes"))?>
+  </select>
+
+_(Port)_:
+: <input type="number" name="PORT" min="1024" max="65535" class="narrow" value="<?=htmlspecialchars($port)?>" placeholder="7890">
+
+> Snapmgr has no login: anyone who can reach this port can create and delete snapshots.
+
+_(Status)_:
+: <?=$running ? "<span class='green-text'>"._("Running")."</span>" : "<span class='orange-text'>"._("Stopped")."</span>"?><?=$version ? " &middot; v".htmlspecialchars($version) : ""?>
+
+&nbsp;
+: <input type="submit" name="#apply" value="_(Apply)_"><input type="button" value="_(Done)_" onclick="done()"><input type="button" value="_(Open Snapmgr)_" onclick="openSnapmgr(this.form)" <?=$running ? "" : "disabled"?>>
+</form>
+
+<script>
+function openSnapmgr(form) {
+  var url = "http://<?=$ip?>:" + (form.PORT.value || "7890") + "/";
+  window.open(url, "_blank");
+}
+</script>

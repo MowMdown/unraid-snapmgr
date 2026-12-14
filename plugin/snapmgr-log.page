@@ -1,0 +1,36 @@
+Menu="snapmgr:2"
+Title="Log"
+---
+<?php
+$logs = [
+  "autosnap" => "/var/log/snapmgr-autosnap.log",
+  "service"  => "/var/log/snapmgr.log",
+];
+?>
+<p>
+<select id="snapmgr_log_which" onchange="snapmgrLoadLog()">
+  <option value="autosnap">Scheduled snapshots (<?=$logs['autosnap']?>)</option>
+  <option value="service">Web UI service (<?=$logs['service']?>)</option>
+</select>
+<input type="button" value="_(Refresh)_" onclick="snapmgrLoadLog()">
+<label><input type="checkbox" id="snapmgr_log_auto" checked> _(Auto-refresh)_</label>
+</p>
+<pre id="snapmgr_log" style="max-height:600px;overflow:auto;white-space:pre-wrap;font-size:12px;padding:10px;border:1px solid #888">Loading…</pre>
+
+<script>
+function snapmgrLoadLog() {
+  var which = document.getElementById('snapmgr_log_which').value;
+  $.get('/plugins/snapmgr/include/log.php', {log: which}, function(text) {
+    var pre = document.getElementById('snapmgr_log');
+    var atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    pre.textContent = text || '(empty: nothing logged yet)';
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  });
+}
+$(function() {
+  snapmgrLoadLog();
+  setInterval(function() {
+    if (document.getElementById('snapmgr_log_auto').checked) snapmgrLoadLog();
+  }, 10000);
+});
+</script>

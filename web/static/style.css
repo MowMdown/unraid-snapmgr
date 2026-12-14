@@ -450,3 +450,29 @@ dialog.wide .dialog-body { overflow-y: auto; flex: 1; }
   main { grid-template-columns: 1fr; }
   aside.sidebar { border-right: none; border-bottom: 1px solid var(--border); }
 }
+
+/* ---- schedules ---- */
+
+.field input[type=number] {
+  width: 80px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: 6px 8px;
+  font-family: var(--mono);
+}
+.keep-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.log {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  max-height: 360px;
+  overflow: auto;
+  margin-top: 8px;
+}
+h2.section { font-size: 13px; margin: 22px 0 6px; color: var(--text-muted); }
