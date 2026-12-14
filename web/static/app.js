@@ -220,6 +220,69 @@ async function openSendDialog(src) {
   dlg.showModal();
 }
 
+// openRestoreElsewhere: the backup's original isn't on this server (e.g. a
+// replaced disk). Pick a btrfs disk/pool + folder, or a zfs pool + dataset;
+// the copy is named restore_... there and nothing existing is touched.
+async function openRestoreElsewhere(d, backup, snap) {
+  const dlg = document.getElementById("dlg-restore");
+  const body = document.getElementById("dlg-restore-body");
+  const form = dlg.querySelector("form");
+  document.getElementById("dlg-restore-title").textContent = `Restore ${snap}`;
+  body.innerHTML = "";
+  let fss = [], pools = [];
+  try {
+    [fss, pools] = await Promise.all([api("/api/btrfs/filesystems"), api("/api/zfs/pools")]);
+  } catch (err) { showError(body, err); }
+  fss = (fss || []).filter((f) => !String(f.device || "").startsWith("/dev/loop"));
+  pools = pools || [];
+  const restoreName = "restore_" + snap.replace(/^(autosnap|manual)_/, "");
+  const [first, ...rest] = backup.split("/");
+  const where = el("select", {}, [
+    ...fss.map((f) => el("option", { value: "btrfs:" + f.mountpoint }, `${f.mountpoint} (btrfs)`)),
+    ...pools.map((p) => el("option", { value: "zfs:" + p.name }, `${p.name} (zfs)`)),
+  ]);
+  const same = fss.find((f) => f.mountpoint.split("/").pop() === first);
+  if (same) where.value = "btrfs:" + same.mountpoint;
+  else if (pools.some((p) => p.name === first)) where.value = "zfs:" + first;
+  const name = el("input", { type: "text", value: rest.join("/") || first });
+  const nameLabel = el("label", {});
+  const result = el("div", { class: "hint" });
+  const update = () => {
+    const [kind, place] = where.value.split(/:(.*)/s);
+    const n = name.value.trim().replace(/^\/+|\/+$/g, "");
+    nameLabel.textContent = kind === "zfs" ? "Dataset" : "In folder";
+    result.textContent = kind === "zfs"
+      ? `Result: ${place}/${n}_${restoreName} (new dataset)`
+      : `Result: ${place}/.snapshots/${n}/${restoreName}`;
+  };
+  where.onchange = update;
+  name.oninput = update;
+  body.appendChild(el("div", { class: "hint" }, `${backup} isn't on this server any more. Pick where the copy goes; nothing there is changed.`));
+  if (!where.options.length) body.appendChild(el("div", { class: "hint" }, "No btrfs disks or zfs pools found here."));
+  body.appendChild(el("div", { class: "field" }, [el("label", {}, "Put it on"), where]));
+  body.appendChild(el("div", { class: "field" }, [nameLabel, name]));
+  body.appendChild(result);
+  update();
+
+  const close = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    const [kind, place] = where.value.split(/:(.*)/s);
+    const n = name.value.trim().replace(/^\/+|\/+$/g, "");
+    if (!n) { name.focus(); return; }
+    const req = { dest: d.name, kind, snap, name: backup, mount: "", path: "", dataset: "" };
+    if (kind === "zfs") req.dataset = `${place}/${n}`; else { req.mount = place; req.path = n; }
+    try {
+      await api("/api/restore", { method: "POST", body: JSON.stringify(req) });
+      close();
+      alert("Restoring. Watch the log in the Schedules tab.");
+    } catch (err) { showError(body, err); }
+  };
+  form.addEventListener("submit", onSubmit);
+  dlg.querySelector("[data-close]").onclick = close;
+  dlg.showModal();
+}
+
 /* ---------------- buddies: what they store for us ---------------- */
 
 let selectedBuddy = "";
@@ -327,9 +390,9 @@ function renderBuddyInventory(d, dests, inv) {
           parent: tr, depth: depth + 1, name: sn.name, title: `${child.path}/${sn.name}`,
           cells: [el("span", { class: "badge snapshot" }, "snapshot"), sn.used ? formatBytes(sn.used) : "\u2013", when(sn.name)],
           actions: el("div", { class: "row-actions" }, [
-            el("button", { class: "btn small", disabled: src ? null : "",
-              title: src ? `Copy it back to ${src.label}` : "Its subvolume / dataset isn't on this server",
-              onclick: () => restore(src, sn.name) }, "Restore"),
+            el("button", { class: "btn small",
+              title: src ? `Copy it back to ${src.label}` : "Original isn't on this server; you'll pick where it goes",
+              onclick: () => (src ? restore(src, sn.name) : openRestoreElsewhere(d, child.path, sn.name)) }, "Restore"),
             el("button", { class: "btn small danger", onclick: () => remove(child.path, sn.name) }, "Delete"),
           ]),
         }));

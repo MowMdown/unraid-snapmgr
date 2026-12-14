@@ -453,7 +453,10 @@ type restoreRequest struct {
 	Path    string `json:"path"`
 	Dataset string `json:"dataset"`
 	Snap    string `json:"snap"`
+	Name    string `json:"name"` // the backup's name at the buddy (when going somewhere new)
 }
+
+var datasetNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9][A-Za-z0-9_.:-]*)+$`)
 
 // handleRestore copies a snapshot back from a buddy, as `snapmgr autosnap
 // --restore` (logged with the scheduled runs).
@@ -463,8 +466,43 @@ func handleRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if !buddy.SnapNameRe.MatchString(req.Snap) || req.Dest == "" {
+	if !buddy.SnapNameRe.MatchString(req.Snap) || req.Dest == "" || (req.Name != "" && !buddy.ValidRemoteName(req.Name)) {
 		writeError(w, http.StatusBadRequest, errors.New("bad request"))
+		return
+	}
+	switch req.Kind {
+	case "zfs":
+		if !datasetNameRe.MatchString(req.Dataset) {
+			writeError(w, http.StatusBadRequest, errors.New("use a dataset name like cache/appdata"))
+			return
+		}
+		pools, _ := zfs.ListPools()
+		ok := false
+		for _, pl := range pools {
+			ok = ok || strings.HasPrefix(req.Dataset, pl.Name+"/")
+		}
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("no zfs pool for %s here", req.Dataset))
+			return
+		}
+	case "btrfs":
+		p := strings.Trim(req.Path, "/")
+		if p == "" || filepath.Clean(p) != p || strings.HasPrefix(p, "..") || p == btrfs.SnapshotDir || strings.HasPrefix(p, btrfs.SnapshotDir+"/") {
+			writeError(w, http.StatusBadRequest, errors.New("use a folder name like test"))
+			return
+		}
+		req.Path = p
+		fss, err := btrfs.ListFilesystems()
+		ok := false
+		for _, fs := range fss {
+			ok = ok || (err == nil && fs.Mountpoint == req.Mount)
+		}
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("%s isn't a btrfs disk or pool here", req.Mount))
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, errors.New("bad kind"))
 		return
 	}
 	self, err := os.Executable()
@@ -473,6 +511,9 @@ func handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := []string{"autosnap", "--restore", req.Snap, "--from", req.Dest, "--kind", req.Kind}
+	if req.Name != "" {
+		args = append(args, "--name", req.Name)
+	}
 	if req.Kind == "zfs" {
 		args = append(args, "--dataset", req.Dataset)
 	} else {

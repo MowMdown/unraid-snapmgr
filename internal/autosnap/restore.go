@@ -28,7 +28,11 @@ func RestoreName(snap string) string {
 // like the others). zfs: as it always does: zfs receive into a new
 // dataset next to the source, <dataset>_restore_<...>, snapshot name kept.
 // Nothing existing is touched. Schedules never prune restore_ copies.
-func Restore(j Job, snap string, s buddy.Settings, opt Options) (string, error) {
+//
+// remoteName is the backup's name at the buddy; "" means the one j's
+// source has (it differs when the original is gone and the copy goes
+// somewhere else).
+func Restore(j Job, snap, remoteName string, s buddy.Settings, opt Options) (string, error) {
 	if !buddy.SnapNameRe.MatchString(snap) {
 		return "", fmt.Errorf("bad snapshot name %q", snap)
 	}
@@ -53,6 +57,12 @@ func Restore(j Job, snap string, s buddy.Settings, opt Options) (string, error) 
 		src = filepath.Base(j.Mount) + "/" + j.Path
 	}
 	name := buddy.RemoteName(src)
+	if remoteName != "" {
+		if !buddy.ValidRemoteName(remoteName) {
+			return "", fmt.Errorf("bad backup name %q", remoteName)
+		}
+		name = remoteName
+	}
 	have, err := c.List(store, name)
 	if err != nil {
 		return "", err
@@ -70,6 +80,13 @@ func Restore(j Job, snap string, s buddy.Settings, opt Options) (string, error) 
 		log.Printf("%s: restore %s from %s -> %s (%s)", j.Name(), snap, d.Name, dest, map[bool]string{true: "zfs send", false: "rsync"}[native])
 		if opt.DryRun {
 			return dest, nil
+		}
+		if i := strings.LastIndexByte(dest, '/'); i > 0 {
+			if _, err := run("zfs", "list", "-H", "-o", "name", dest[:i]); err != nil {
+				if _, err := run("zfs", "create", "-p", dest[:i]); err != nil {
+					return "", err
+				}
+			}
 		}
 		if native {
 			return dest, pipe(c.SendCmd(store, name, snap), exec.Command("zfs", "receive", dest))

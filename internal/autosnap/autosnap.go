@@ -386,7 +386,8 @@ func runJob(j Job, s buddy.Settings, opt Options) error {
 // Main runs `snapmgr autosnap [--dry-run] [--job NAME]`, or sends one
 // snapshot by hand: `snapmgr autosnap --send SNAP --kind K (--mount M
 // --path P | --dataset D) (--to BUDDY | --target T)`, or restores one
-// from a buddy: `... --restore SNAP --kind K ... --from BUDDY`.
+// from a buddy: `... --restore SNAP --kind K ... --from BUDDY [--name
+// BACKUP]`.
 func Main(args []string, jobsFile, settingsFile, logFile string) int {
 	opt := Options{Now: time.Now()}
 	flags := map[string]string{}
@@ -436,7 +437,7 @@ func Main(args []string, jobsFile, settingsFile, logFile string) int {
 	if snap := flags["restore"]; snap != "" {
 		j := Job{Kind: flags["kind"], Mount: flags["mount"], Path: flags["path"], Dataset: flags["dataset"],
 			Replicate: Replication{Dest: flags["from"]}}
-		dest, err := Restore(j, snap, s, opt)
+		dest, err := Restore(j, snap, flags["name"], s, opt)
 		if err != nil {
 			log.Printf("%s: ERROR restoring %s: %v", j.Name(), snap, err)
 			return 1
