@@ -15,7 +15,7 @@ import (
 //	━━ run · 2026-12-14 15:36:51 · 1 of 1 jobs enabled
 //
 //	  ▸ btrfs  /mnt/disks/recon/test
-//	    15:36:51  take    autosnap_2026-12-14_15-36-51_frequent
+//	    15:36:51  snap    autosnap_2026-12-14_15-36-51_frequent
 //	    15:36:51  to      ugreenRAID · native btrfs send
 //	    15:36:51  send    autosnap_2026-12-14_15-36-51_frequent
 //	    15:36:53  ✓ ok    5 kept, 1 taken, 0 pruned
@@ -99,7 +99,7 @@ func (s *sectionWriter) format(out *bytes.Buffer, line string) {
 	// Lines that merge with the one before.
 	switch {
 	case strings.HasPrefix(rest, "take "):
-		s.line(out, clock, "take", strings.TrimPrefix(rest, "take "))
+		s.line(out, clock, "snap", strings.TrimPrefix(rest, "take "))
 		return
 	case strings.HasPrefix(rest, "prune ") && strings.Contains(rest, ": "):
 		what, err, _ := strings.Cut(strings.TrimPrefix(rest, "prune "), ": ")

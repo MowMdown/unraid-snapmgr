@@ -127,8 +127,8 @@ func TestSectionWriter(t *testing.T) {
 ━━ run · 2026-12-14 15:36:51 · 2 of 2 jobs enabled
 
   ▸ btrfs  /mnt/disks/recon/test
-    15:36:51  take    autosnap_2026-12-14_15-36-51_frequent
-    15:36:51  take    autosnap_2026-12-14_15-36-51_hourly
+    15:36:51  snap    autosnap_2026-12-14_15-36-51_frequent
+    15:36:51  snap    autosnap_2026-12-14_15-36-51_hourly
     15:36:51  send    autosnap_2026-12-14_15-36-51_hourly
     15:36:52  ✓ ok    5 kept, 2 taken, 0 pruned
 
