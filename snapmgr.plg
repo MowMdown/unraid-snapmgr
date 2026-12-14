@@ -3,7 +3,7 @@
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
 <!ENTITY version   "2026.12.14e">
-<!ENTITY md5       "56aa3b4dd6cf77b8b3b1ae264ef89dc6">
+<!ENTITY md5       "6f99e4649cae827b679aa2e09d596c27">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,6 +13,7 @@
 
 <CHANGES>
 ###&version;
+- Build 2026.12.14e
 - Backup buddies: send to and receive from other snapmgr servers
 - Scheduled snapshots with retention and replication (autosnap)
 - build.sh: escape changelog for XML and validate the plg
