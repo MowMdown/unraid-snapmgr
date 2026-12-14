@@ -31,6 +31,7 @@ func ListFolders(dir string) ([]Folder, error) {
 	if err != nil {
 		return nil, err
 	}
+	btrfsDir := onBtrfs(dir)
 	out := []Folder{}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -40,11 +41,20 @@ func ListFolders(dir string) ([]Folder, error) {
 		if err := syscall.Lstat(filepath.Join(dir, e.Name()), &st); err != nil {
 			continue
 		}
-		// btrfs gives every subvolume its own st_dev, and its root inode is 256.
-		out = append(out, Folder{Name: e.Name(), Mount: st.Dev != parent.Dev || st.Ino == 256})
+		out = append(out, Folder{Name: e.Name(), Mount: st.Dev != parent.Dev || (btrfsDir && st.Ino == btrfsSubvolIno)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// A btrfs subvolume's root directory is always inode 256. Other
+// filesystems (zfs) can give a plain folder that number too, so only
+// trust it on btrfs.
+const btrfsSubvolIno = 256
+
+func onBtrfs(path string) bool {
+	var st syscall.Statfs_t
+	return syscall.Statfs(path, &st) == nil && uint32(st.Type) == 0x9123683E
 }
 
 // CheckPlainFolder makes sure path is an ordinary directory: not a
@@ -64,7 +74,7 @@ func CheckPlainFolder(path string) error {
 	if err := syscall.Stat(filepath.Dir(path), &parent); err != nil {
 		return err
 	}
-	if st.Dev != parent.Dev || st.Ino == 256 {
+	if st.Dev != parent.Dev || (onBtrfs(path) && st.Ino == btrfsSubvolIno) {
 		return fmt.Errorf("%s already is a subvolume, dataset or mount", path)
 	}
 	mounts, err := AllMounts()
