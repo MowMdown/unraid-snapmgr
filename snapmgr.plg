@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14p">
-<!ENTITY md5       "7e55a8083034f93c0ac4d7f6df1c7151">
+<!ENTITY version   "2026.12.14q">
+<!ENTITY md5       "0a90d30da17cccced56ca85de5dd8637">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,10 +13,12 @@
 
 <CHANGES>
 ###&version;
-- Own confirm window, only for destructive actions
-- Restore when the original is gone: pick where the copy goes
-- Trees start collapsed and remember what's open (in the browser)
-- Buddies tab: one row per backup (recon/test), no folder levels
+- ZFS tab: every dataset its own top-level row, snapshots right inside
+- Log: take -&gt; snap
+- Log: full snapshot names, one per line
+- Log: easier to read, with transfer progress
+- Log: a block per run and a section per subvolume/dataset
+- Restore on local snapshots: a writable copy next to the original
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
