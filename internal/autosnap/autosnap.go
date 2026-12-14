@@ -412,7 +412,6 @@ func Main(args []string, jobsFile, settingsFile, logFile string) int {
 		}
 	}
 	log.SetOutput(sw)
-	defer sw.Flush() // runs before f.Close
 	lock, err := os.OpenFile("/var/run/snapmgr-autosnap.lock", os.O_CREATE|os.O_RDWR, 0o644)
 	if err == nil {
 		defer lock.Close()
