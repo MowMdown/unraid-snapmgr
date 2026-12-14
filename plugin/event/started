@@ -1,0 +1,5 @@
+#!/bin/bash
+source /boot/config/plugins/snapmgr/snapmgr.cfg
+if [ "$SERVICE" == "enable" ]; then
+	/usr/local/emhttp/plugins/snapmgr/scripts/start
+fi

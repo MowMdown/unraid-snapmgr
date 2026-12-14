@@ -1,0 +1,55 @@
+<?xml version="1.0" standalone="yes"?>
+<!DOCTYPE PLUGIN [
+<!ENTITY name      "snapmgr">
+<!ENTITY author    "MowMdown">
+<!ENTITY version   "2026.07.03">
+<!ENTITY md5       "2a9d93ac34e335f9997e58e4fc30a099">
+<!ENTITY launch    "Utilities/SnapMgr">
+<!ENTITY pluginURL "https://git.plexraid.stream/mowmdown/unraid-snapmgr/raw/branch/main/snapmgr.plg">
+]>
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0">
+
+    <CHANGELOG>
+        - Add License
+    </CHANGELOG>
+
+    <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
+        <URL>https://git.plexraid.stream/mowmdown/unraid-snapmgr/releases/download/&version;/&name;-&version;.tgz</URL>
+        <MD5>&md5;</MD5>
+    </FILE>
+
+    <FILE Run="/bin/bash">
+        <INLINE>
+            # Extract the package
+            mkdir -p /usr/local/emhttp/plugins/&name;/
+            tar -C /usr/local/emhttp/plugins/&name;/ -xf /boot/config/plugins/&name;/&name;-&version;.tgz
+
+            # Ensure binary and scripts are executable
+            chmod +x /usr/local/emhttp/plugins/&name;/snapmgr
+            chmod +x /usr/local/emhttp/plugins/&name;/scripts/*
+
+            # Create event symlinks for auto-start/stop
+            mkdir -p /usr/local/emhttp/plugins/&name;/event
+            ln -sf /usr/local/emhttp/plugins/&name;/scripts/start /usr/local/emhttp/plugins/&name;/event/started
+            ln -sf /usr/local/emhttp/plugins/&name;/scripts/stop /usr/local/emhttp/plugins/&name;/event/stopping
+
+            # Create default config if it doesn't exist
+            if [ ! -f /boot/config/plugins/&name;/&name;.cfg ]; then
+            echo 'SERVICE="disable"' > /boot/config/plugins/&name;/&name;.cfg
+            echo 'PORT="7890"' >> /boot/config/plugins/&name;/&name;.cfg
+            echo 'SNAPMGR_TOKEN=""' >> /boot/config/plugins/&name;/&name;.cfg
+            fi
+
+            echo "---SnapMgr Installed---"
+        </INLINE>
+    </FILE>
+
+    <FILE Run="/bin/bash">
+        <REMOVE>
+            <INLINE>
+                rm -rf /usr/local/emhttp/plugins/&name;
+                rm -f /boot/config/plugins/&name;/&name;-*.tgz
+            </INLINE>
+        </REMOVE>
+    </FILE>
+</PLUGIN>

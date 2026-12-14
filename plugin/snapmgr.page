@@ -1,0 +1,98 @@
+Menu="Utilities"
+Icon="snapmgr.png"
+Title="Snapmgr"
+---
+<?php
+$sName = "snapmgr";
+$cfg = parse_plugin_cfg("snapmgr");
+
+// Default values matching Go backend
+$service  = isset($cfg['SERVICE']) ? $cfg['SERVICE'] : "disable";
+$port     = (isset($cfg['PORT']) && is_numeric($cfg['PORT'])) ? $cfg['PORT'] : "7890";
+$token    = isset($cfg['SNAPMGR_TOKEN']) ? $cfg['SNAPMGR_TOKEN'] : "";
+
+$running  = shell_exec("pidof snapmgr | wc -w");
+$version  = shell_exec("cat /usr/local/emhttp/plugins/snapmgr/VERSION | tr '\n' ' '");
+
+// The actual LAN IP of this box, not whatever hostname/domain happens to
+// be in the browser's address bar (which could be a reverse proxy, a
+// .local mDNS name, etc. -- none of which snapmgr itself is listening
+// on). SERVER_ADDR is the IP the current request was received on, so it
+// reflects the real interface/IP in use right now.
+$serverIP = $_SERVER['SERVER_ADDR'] ?? gethostbyname(php_uname('n'));
+?>
+
+<form name="snapmgr_settings" method="POST" action="/update.php" target="progressFrame">
+	<input type="hidden" name="#file" value="snapmgr/snapmgr.cfg" />
+	<input type="hidden" id="command" name="#command" value="" />
+
+	<div class="snapmgr-settings-panel">
+	<div class="label">Enable Snapmgr server:</div>
+<div class="field">
+	<select id="SERVICE" name="SERVICE" size="1" onChange="updateCmd(this.form);">
+	<?=mk_option($service, "disable", "No");?>
+	<?=mk_option($service, "enable", "Yes");?>
+</select>
+</div>
+
+<div class="label">Listen Port:</div>
+<div class="field">
+	<input id="PORT" type="text" name="PORT" value="<?=$port;?>" placeholder="7890">
+	</div>
+
+	<div class="label">API Token:</div>
+<div class="field">
+	<input id="SNAPMGR_TOKEN" type="text" name="SNAPMGR_TOKEN" value="<?=$token;?>" placeholder="Leave empty for no auth">
+	</div>
+
+	<div class="info-block">
+	<div class="info-title">Security Note</div>
+<div class="info-content">If the API Token is left empty, the interface will be unauthenticated. Ensure you only expose this to trusted networks.</div>
+</div>
+
+<div class="label">Web Interface:</div>
+<div class="field">
+	<input id="btnOpenWebUI" type="button" value="Open Snapmgr &#8599;" onClick="openSnapmgrUI(document.snapmgr_settings)" <?=($running > 0 ? "" : "disabled title=\"Snapmgr isn't running -- enable it and click Apply first\"");?>>
+</div>
+</div>
+
+<div class="snapmgr-settings-actions">
+	<input id="btnApply" type="button" value="Apply" onClick="applyDATA(document.snapmgr_settings)">
+	<input type="button" value="Done" onClick="done()">
+</div>
+</form>
+
+<script type="text/javascript">
+	$(function(){
+	showStatus('<?=$sName;?>');
+	updateCmd(document.snapmgr_settings);
+	});
+
+	function updateCmd(form) {
+	if (form.SERVICE.value == "enable")
+	form.command.value = "/usr/local/emhttp/plugins/snapmgr/scripts/start";
+	else
+	form.command.value = "/usr/local/emhttp/plugins/snapmgr/scripts/stop";
+	}
+
+	var SNAPMGR_SERVER_IP = <?=json_encode($serverIP);?>;
+
+	function applyDATA(form) {
+	// Basic validation
+	if (form.PORT.value < 1024 || form.PORT.value > 65535) form.PORT.value = "7890";
+		form.submit();
+		}
+
+	function openSnapmgrUI(form) {
+	// Use the current (possibly unsaved) field values. Always target the
+	// server's actual LAN IP over plain http -- snapmgr has no TLS of its
+	// own, and the Unraid webGUI's address bar may show a different
+	// hostname/domain (reverse proxy, mDNS, etc.) than the IP it's
+	// actually listening on.
+	var port = form.PORT.value || "7890";
+	var token = form.SNAPMGR_TOKEN.value;
+	var url = "http://" + SNAPMGR_SERVER_IP + ":" + port + "/";
+	if (token) url += "?token=" + encodeURIComponent(token);
+	window.open(url, "_blank");
+	}
+	</script>

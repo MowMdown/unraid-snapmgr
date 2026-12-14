@@ -1,0 +1,7 @@
+build.sh
+snapmgr
+*.exe
+*.test
+*.tgz
+*.out
+*.env

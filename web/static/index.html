@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>snapmgr</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">snapmgr</div>
+      <div class="status" id="status">connecting&hellip;</div>
+    </header>
+
+    <nav class="tabs">
+      <button data-fs="btrfs" class="active"><span class="dot"></span>Btrfs</button>
+      <button data-fs="zfs"><span class="dot"></span>ZFS</button>
+    </nav>
+
+    <main>
+      <aside class="sidebar">
+        <p class="section-label" id="sidebar-label">Filesystems</p>
+        <div id="fs-list"></div>
+      </aside>
+      <section class="content" id="content">
+        <div class="empty-state">Select a filesystem on the left to get started.</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Snapshot creation dialog -->
+  <dialog id="dlg-snapshot">
+    <form method="dialog">
+      <div class="dialog-header" id="dlg-snapshot-title">New snapshot</div>
+      <div class="dialog-body" id="dlg-snapshot-body"></div>
+      <div class="dialog-footer">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="dlg-snapshot-confirm">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Rename dialog -->
+  <dialog id="dlg-rename">
+    <form method="dialog">
+      <div class="dialog-header">Rename</div>
+      <div class="dialog-body" id="dlg-rename-body"></div>
+      <div class="dialog-footer">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="dlg-rename-confirm">Rename</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Generic single-field create dialog (new subvolume / new dataset) -->
+  <dialog id="dlg-create">
+    <form method="dialog">
+      <div class="dialog-header" id="dlg-create-title">Create</div>
+      <div class="dialog-body" id="dlg-create-body"></div>
+      <div class="dialog-footer">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="dlg-create-confirm">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Destructive-action confirmation dialog (subvolume/dataset delete) -->
+  <dialog id="dlg-confirm-delete">
+    <form method="dialog">
+      <div class="dialog-header" id="dlg-confirm-delete-title">Confirm delete</div>
+      <div class="dialog-body" id="dlg-confirm-delete-body"></div>
+      <div class="dialog-footer">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn danger" id="dlg-confirm-delete-confirm" disabled>Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Properties dialog (btrfs subvolume props / zfs dataset props) -->
+  <dialog id="dlg-properties" class="wide">
+    <div class="dialog-header" id="dlg-properties-title">Properties</div>
+    <div class="dialog-body">
+      <input type="text" id="dlg-properties-filter" placeholder="Filter properties&hellip;" />
+      <div id="dlg-properties-list" class="properties-list"></div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" class="btn" data-close>Close</button>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,508 @@
+// Package api exposes the btrfs and zfs packages over a small JSON HTTP
+// API consumed by the bundled web UI.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"snapmgr/internal/btrfs"
+	"snapmgr/internal/zfs"
+)
+
+// NewMux builds the full HTTP mux for the API (routes only, no static
+// files -- those are wired up separately in main.go).
+func NewMux() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/btrfs/filesystems", handleBtrfsFilesystems)
+	mux.HandleFunc("GET /api/btrfs/subvolumes", handleBtrfsSubvolumes)
+	mux.HandleFunc("POST /api/btrfs/subvolumes", handleBtrfsCreateSubvolume)
+	mux.HandleFunc("DELETE /api/btrfs/subvolumes", handleBtrfsDelete)
+	mux.HandleFunc("GET /api/btrfs/show", handleBtrfsShow)
+	mux.HandleFunc("POST /api/btrfs/snapshots", handleBtrfsCreateSnapshot)
+	mux.HandleFunc("POST /api/btrfs/rename", handleBtrfsRename)
+	mux.HandleFunc("POST /api/btrfs/set-default", handleBtrfsSetDefault)
+	mux.HandleFunc("GET /api/btrfs/properties", handleBtrfsGetProperties)
+	mux.HandleFunc("POST /api/btrfs/properties", handleBtrfsSetProperty)
+
+	mux.HandleFunc("GET /api/zfs/pools", handleZfsPools)
+	mux.HandleFunc("GET /api/zfs/datasets", handleZfsDatasets)
+	mux.HandleFunc("POST /api/zfs/datasets", handleZfsCreateDataset)
+	mux.HandleFunc("DELETE /api/zfs/datasets", handleZfsDeleteDataset)
+	mux.HandleFunc("POST /api/zfs/datasets/rename", handleZfsRenameDataset)
+	mux.HandleFunc("GET /api/zfs/snapshots", handleZfsSnapshots)
+	mux.HandleFunc("POST /api/zfs/snapshots", handleZfsCreateSnapshot)
+	mux.HandleFunc("DELETE /api/zfs/snapshots", handleZfsDelete)
+	mux.HandleFunc("POST /api/zfs/snapshots/rename", handleZfsRename)
+	mux.HandleFunc("GET /api/zfs/properties", handleZfsGetProperties)
+	mux.HandleFunc("POST /api/zfs/properties", handleZfsSetProperty)
+	mux.HandleFunc("POST /api/zfs/properties/inherit", handleZfsInheritProperty)
+
+	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	return mux
+}
+
+// ---- helpers ----
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("write json: %v", err)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func readJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// safeJoin joins base and rel, and rejects any result that would escape
+// base (e.g. via "..") -- used to keep snapshot destinations confined to
+// the filesystem the user picked.
+func safeJoin(base, rel string) (string, error) {
+	cleanRel := filepath.Clean("/" + rel)
+	joined := filepath.Join(base, cleanRel)
+	baseClean := filepath.Clean(base)
+	basePrefix := baseClean
+	if !strings.HasSuffix(basePrefix, string(filepath.Separator)) {
+		basePrefix += string(filepath.Separator)
+	}
+	if joined != baseClean && !strings.HasPrefix(joined, basePrefix) {
+		return "", errors.New("path escapes filesystem root")
+	}
+	return joined, nil
+}
+
+// ---- btrfs handlers ----
+
+func handleBtrfsFilesystems(w http.ResponseWriter, r *http.Request) {
+	fss, err := btrfs.ListFilesystems()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fss)
+}
+
+func handleBtrfsSubvolumes(w http.ResponseWriter, r *http.Request) {
+	mount := r.URL.Query().Get("mount")
+	if mount == "" {
+		writeError(w, http.StatusBadRequest, errors.New("missing mount query param"))
+		return
+	}
+	subs, err := btrfs.ListSubvolumes(mount)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, subs)
+}
+
+func handleBtrfsShow(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		writeError(w, http.StatusBadRequest, errors.New("missing path query param"))
+		return
+	}
+	out, err := btrfs.Show(path)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"output": out})
+}
+
+type btrfsCreateSubvolumeRequest struct {
+	Mount   string `json:"mount"`
+	RelPath string `json:"relPath"`
+}
+
+func handleBtrfsCreateSubvolume(w http.ResponseWriter, r *http.Request) {
+	var req btrfsCreateSubvolumeRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Mount == "" || req.RelPath == "" {
+		writeError(w, http.StatusBadRequest, errors.New("mount and relPath are required"))
+		return
+	}
+	dest, err := safeJoin(req.Mount, req.RelPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := btrfs.CreateSubvolume(dest); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"absPath": dest})
+}
+
+type btrfsSetDefaultRequest struct {
+	Mount string `json:"mount"`
+	ID    int    `json:"id"`
+}
+
+func handleBtrfsSetDefault(w http.ResponseWriter, r *http.Request) {
+	var req btrfsSetDefaultRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Mount == "" {
+		writeError(w, http.StatusBadRequest, errors.New("mount is required"))
+		return
+	}
+	if err := btrfs.SetDefaultSubvolume(req.Mount, req.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "default subvolume updated"})
+}
+
+func handleBtrfsGetProperties(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		writeError(w, http.StatusBadRequest, errors.New("missing path query param"))
+		return
+	}
+	props, err := btrfs.ListProperties(path)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, props)
+}
+
+type btrfsSetPropertyRequest struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func handleBtrfsSetProperty(w http.ResponseWriter, r *http.Request) {
+	var req btrfsSetPropertyRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Path == "" || req.Name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("path and name are required"))
+		return
+	}
+	if err := btrfs.SetProperty(req.Path, req.Name, req.Value); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "property set"})
+}
+
+type btrfsSnapshotRequest struct {
+	Mount         string `json:"mount"`
+	SourceAbsPath string `json:"sourceAbsPath"`
+	DestRelPath   string `json:"destRelPath"`
+	ReadOnly      bool   `json:"readOnly"`
+}
+
+func handleBtrfsCreateSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req btrfsSnapshotRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Mount == "" || req.SourceAbsPath == "" || req.DestRelPath == "" {
+		writeError(w, http.StatusBadRequest, errors.New("mount, sourceAbsPath and destRelPath are required"))
+		return
+	}
+
+	dest, err := safeJoin(req.Mount, req.DestRelPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	if err := btrfs.CreateSnapshot(req.SourceAbsPath, dest, req.ReadOnly); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"path": dest})
+}
+
+type btrfsDeleteRequest struct {
+	AbsPath string `json:"absPath"`
+}
+
+func handleBtrfsDelete(w http.ResponseWriter, r *http.Request) {
+	var req btrfsDeleteRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.AbsPath == "" {
+		writeError(w, http.StatusBadRequest, errors.New("absPath is required"))
+		return
+	}
+	if err := btrfs.DeleteSubvolume(req.AbsPath); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+type btrfsRenameRequest struct {
+	OldAbsPath string `json:"oldAbsPath"`
+	NewAbsPath string `json:"newAbsPath"`
+}
+
+func handleBtrfsRename(w http.ResponseWriter, r *http.Request) {
+	var req btrfsRenameRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.OldAbsPath == "" || req.NewAbsPath == "" {
+		writeError(w, http.StatusBadRequest, errors.New("oldAbsPath and newAbsPath are required"))
+		return
+	}
+	if err := btrfs.RenameSubvolume(req.OldAbsPath, req.NewAbsPath); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "renamed"})
+}
+
+// ---- zfs handlers ----
+
+func handleZfsPools(w http.ResponseWriter, r *http.Request) {
+	pools, err := zfs.ListPools()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pools)
+}
+
+func handleZfsDatasets(w http.ResponseWriter, r *http.Request) {
+	datasets, err := zfs.ListDatasets()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, datasets)
+}
+
+func handleZfsSnapshots(w http.ResponseWriter, r *http.Request) {
+	dataset := r.URL.Query().Get("dataset")
+	snaps, err := zfs.ListSnapshots(dataset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snaps)
+}
+
+type zfsCreateDatasetRequest struct {
+	Name       string            `json:"name"`
+	Properties map[string]string `json:"properties"`
+}
+
+func handleZfsCreateDataset(w http.ResponseWriter, r *http.Request) {
+	var req zfsCreateDatasetRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("name is required"))
+		return
+	}
+	if err := zfs.CreateDataset(req.Name, req.Properties); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name})
+}
+
+type zfsDeleteDatasetRequest struct {
+	Name string `json:"name"`
+}
+
+func handleZfsDeleteDataset(w http.ResponseWriter, r *http.Request) {
+	var req zfsDeleteDatasetRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("name is required"))
+		return
+	}
+	if err := zfs.DeleteDataset(req.Name); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+type zfsRenameDatasetRequest struct {
+	OldName string `json:"oldName"`
+	NewName string `json:"newName"`
+}
+
+func handleZfsRenameDataset(w http.ResponseWriter, r *http.Request) {
+	var req zfsRenameDatasetRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.OldName == "" || req.NewName == "" {
+		writeError(w, http.StatusBadRequest, errors.New("oldName and newName are required"))
+		return
+	}
+	if err := zfs.RenameDataset(req.OldName, req.NewName); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "renamed"})
+}
+
+func handleZfsGetProperties(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("missing name query param"))
+		return
+	}
+	props, err := zfs.GetProperties(name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, props)
+}
+
+type zfsSetPropertyRequest struct {
+	Name     string `json:"name"`
+	Property string `json:"property"`
+	Value    string `json:"value"`
+}
+
+func handleZfsSetProperty(w http.ResponseWriter, r *http.Request) {
+	var req zfsSetPropertyRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Name == "" || req.Property == "" {
+		writeError(w, http.StatusBadRequest, errors.New("name and property are required"))
+		return
+	}
+	if err := zfs.SetProperty(req.Name, req.Property, req.Value); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "property set"})
+}
+
+type zfsInheritPropertyRequest struct {
+	Name      string `json:"name"`
+	Property  string `json:"property"`
+	Recursive bool   `json:"recursive"`
+}
+
+func handleZfsInheritProperty(w http.ResponseWriter, r *http.Request) {
+	var req zfsInheritPropertyRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Name == "" || req.Property == "" {
+		writeError(w, http.StatusBadRequest, errors.New("name and property are required"))
+		return
+	}
+	if err := zfs.InheritProperty(req.Name, req.Property, req.Recursive); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "property reset to inherited value"})
+}
+
+type zfsSnapshotRequest struct {
+	Dataset   string `json:"dataset"`
+	Name      string `json:"name"`
+	Recursive bool   `json:"recursive"`
+}
+
+func handleZfsCreateSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req zfsSnapshotRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Dataset == "" || req.Name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("dataset and name are required"))
+		return
+	}
+	if err := zfs.CreateSnapshot(req.Dataset, req.Name, req.Recursive); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"name": req.Dataset + "@" + req.Name})
+}
+
+type zfsDeleteRequest struct {
+	Name string `json:"name"`
+}
+
+func handleZfsDelete(w http.ResponseWriter, r *http.Request) {
+	var req zfsDeleteRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, errors.New("name is required"))
+		return
+	}
+	if err := zfs.DeleteSnapshot(req.Name); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+type zfsRenameRequest struct {
+	OldName string `json:"oldName"`
+	NewName string `json:"newName"`
+}
+
+func handleZfsRename(w http.ResponseWriter, r *http.Request) {
+	var req zfsRenameRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.OldName == "" || req.NewName == "" {
+		writeError(w, http.StatusBadRequest, errors.New("oldName and newName are required"))
+		return
+	}
+	if err := zfs.RenameSnapshot(req.OldName, req.NewName); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "renamed"})
+}
