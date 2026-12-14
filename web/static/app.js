@@ -792,7 +792,8 @@ const PERIODS = ["frequent", "hourly", "daily", "weekly", "monthly", "yearly"];
 const jobKey = (j) => j.kind === "zfs" ? `zfs:${j.dataset}` : `btrfs:${j.mount}/${j.path}`;
 
 function keepSummary(k) {
-  const short = { frequent: "15m", hourly: "h", daily: "d", weekly: "w", monthly: "m", yearly: "y" };
+  // e.g. "4×15min 24h 7d 4w 3mo": count × unit, no clash between minutes and months.
+  const short = { frequent: "×15min", hourly: "h", daily: "d", weekly: "w", monthly: "mo", yearly: "y" };
   const parts = PERIODS.filter((p) => k[p] > 0).map((p) => `${k[p]}${short[p]}`);
   return parts.length ? parts.join(" ") : "nothing";
 }
