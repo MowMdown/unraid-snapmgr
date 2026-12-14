@@ -207,22 +207,44 @@ function treeState(view) {
   return {
     get: (key, def) => (m.has(key) ? m.get(key) : def),
     flip: (key, def) => m.set(key, !(m.has(key) ? m.get(key) : def)),
+    set: (key, v) => m.set(key, v),
   };
 }
 
-// treeRow is one row of a tree table: indented name with an open/close
-// caret, then extra cells, then actions.
-function treeRow({ depth, name, title, expandable, isOpen, onToggle, muted, cells, actions }) {
-  const caret = expandable
-    ? el("button", { class: "tree-caret", onclick: onToggle, "aria-label": isOpen ? "Collapse" : "Expand" }, isOpen ? "\u25be" : "\u25b8")
-    : el("span", { class: "tree-caret" }, "");
+// treeRow is one row of a tree table: indented name with a +/- box, then
+// extra cells, then actions. Rows are all built up front and hidden or
+// shown in place, so the +/- can animate. A row registers with its parent
+// row; onToggle(tr) runs on click and usually calls setTreeOpen.
+function treeRow({ parent, depth, name, title, expandable, isOpen, onToggle, muted, cells, actions }) {
+  const fold = expandable
+    ? el("button", { type: "button", class: "fold", "aria-expanded": String(!!isOpen), title: "Show or hide" }, el("span", { class: "ch" }))
+    : el("span", { class: "fold" });
   const nameEl = el("span", { class: "tree-name" + (muted ? " muted" : ""), title: title || "" }, name);
-  if (expandable) { nameEl.style.cursor = "pointer"; nameEl.onclick = onToggle; }
-  return el("tr", {}, [
-    el("td", { class: "path" }, el("div", { class: "tree-cell", style: `padding-left:${depth * 18}px` }, [caret, nameEl])),
+  const tr = el("tr", {}, [
+    el("td", { class: "path" }, el("div", { class: "tree-cell", style: `padding-left:${depth * 20}px` }, [fold, nameEl])),
     ...(cells || []).map((c) => el("td", {}, c)),
     el("td", {}, actions || ""),
   ]);
+  tr._kids = [];
+  tr._open = !!isOpen;
+  if (parent) {
+    parent._kids.push(tr);
+    tr.hidden = parent.hidden || !parent._open;
+  }
+  if (expandable) {
+    const go = () => onToggle(tr);
+    fold.onclick = go;
+    nameEl.style.cursor = "pointer";
+    nameEl.onclick = go;
+  }
+  return tr;
+}
+
+function setTreeOpen(tr, open) {
+  tr._open = open;
+  tr.querySelector(".fold").setAttribute("aria-expanded", String(open));
+  const vis = (r) => r._kids.forEach((k) => { k.hidden = r.hidden || !r._open; vis(k); });
+  vis(tr);
 }
 
 function renderBtrfsSubvolumes(fs, subs) {
@@ -281,7 +303,7 @@ function renderBtrfsSubvolumes(fs, subs) {
 
   // Count snapshots below a node, shown on collapsed rows.
   const countSnaps = (n) => n.children.reduce((c, k) => c + (k.sv?.isSnapshot ? 1 : 0) + countSnaps(k), 0);
-  const walk = (node, depth) => {
+  const walk = (node, depth, parent) => {
     for (const child of node.children) {
       const sv = child.sv;
       const expandable = child.children.length > 0;
@@ -289,22 +311,30 @@ function renderBtrfsSubvolumes(fs, subs) {
       // .snapshots starts closed; everything else open.
       const defOpen = child.path !== ".snapshots";
       const isOpen = open.get(key, defOpen);
-      const n = expandable && !isOpen ? countSnaps(child) : 0;
+      const n = expandable ? countSnaps(child) : 0;
+      // The snapshot count shows while the row is closed.
+      const count = el("span", { class: "tree-count" }, n ? `${n} snapshot${n === 1 ? "" : "s"}` : "");
+      count.hidden = isOpen;
       const badge = !sv ? el("span", { class: "badge ro" }, "folder")
         : sv.isSnapshot ? el("span", { class: "badge snapshot" }, "snapshot")
         : el("span", { class: "badge" }, "subvolume");
-      tbody.appendChild(treeRow({
-        depth, name: child.name + (sv ? "" : "/") + (n ? `  (${n} snapshot${n === 1 ? "" : "s"})` : ""),
+      const tr = treeRow({
+        parent, depth, name: [child.name + (sv ? "" : "/"), count],
         title: sv ? (sv.visiblePath || "/" + sv.path) : "/" + child.path,
-        expandable, isOpen, onToggle: () => { open.flip(key, defOpen); reload(); },
+        expandable, isOpen, onToggle: (row) => {
+          open.flip(key, defOpen);
+          setTreeOpen(row, !row._open);
+          count.hidden = row._open;
+        },
         muted: !sv,
         cells: [sv ? String(sv.id) : "", badge],
         actions: sv ? svActions(sv) : null,
-      }));
-      if (expandable && isOpen) walk(child, depth + 1);
+      });
+      tbody.appendChild(tr);
+      walk(child, depth + 1, tr);
     }
   };
-  walk(tree, 0);
+  walk(tree, 0, null);
 
   content.appendChild(el("table", { class: "tree" }, [
     el("thead", {}, el("tr", {}, [el("th", {}, "Name"), el("th", {}, "ID"), el("th", {}, "Type"), el("th", {}, "")])),
@@ -444,47 +474,64 @@ function renderZfsDatasets(pool) {
   ]);
 
   // Snapshots load when their group is first opened.
-  const snapGroup = (ds, depth) => {
+  // Snapshots load the first time their group is opened; the rows are
+  // then added under the group row in place.
+  const snapGroup = (ds, depth, parent) => {
     const key = "s:" + ds.name;
-    const isOpen = open.get(key, false);
-    const snaps = state.zfs.snaps.get(ds.name);
-    const label = snaps ? `${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}` : "snapshots";
-    tbody.appendChild(treeRow({ depth, name: label, muted: true, expandable: true, isOpen,
-      onToggle: async () => {
-        open.flip(key, false);
-        if (!state.zfs.snaps.has(ds.name)) {
+    const label = (snaps) => (snaps ? `${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}` : "snapshots");
+    const nameText = document.createTextNode(label(state.zfs.snaps.get(ds.name)));
+    const addRows = (group, snaps) => {
+      let after = group;
+      const add = (row) => { after.after(row); after = row; };
+      if (!snaps.length) add(treeRow({ parent: group, depth: depth + 1, name: "none yet", muted: true, cells: ["", "", ""] }));
+      for (const sn of snaps) {
+        add(treeRow({ parent: group, depth: depth + 1, name: "@" + sn.snap, title: sn.name,
+          cells: [formatBytes(sn.used), formatBytes(sn.refer), formatDate(sn.creation)], actions: snapActions(ds, sn) }));
+      }
+    };
+    const group = treeRow({ parent, depth, name: nameText, muted: true, expandable: true, isOpen: open.get(key, false),
+      onToggle: async (row) => {
+        const opening = !row._open;
+        if (opening && !state.zfs.snaps.has(ds.name)) {
           try {
             const list = await api(`/api/zfs/snapshots?dataset=${encodeURIComponent(ds.name)}`);
             state.zfs.snaps.set(ds.name, (list || []).sort((a, b) => b.creation - a.creation));
           } catch (err) { showError(content, err); return; }
         }
-        reload();
+        if (opening && !row._kids.length) {
+          nameText.textContent = label(state.zfs.snaps.get(ds.name));
+          row._open = true; // so the new rows are built visible
+          addRows(row, state.zfs.snaps.get(ds.name));
+        }
+        open.set(key, opening);
+        setTreeOpen(row, opening);
       },
-      cells: ["", "", ""] }));
-    if (isOpen && snaps) {
-      if (!snaps.length) tbody.appendChild(treeRow({ depth: depth + 1, name: "none yet", muted: true, cells: ["", "", ""] }));
-      for (const sn of snaps) {
-        tbody.appendChild(treeRow({ depth: depth + 1, name: "@" + sn.snap, title: sn.name,
-          cells: [formatBytes(sn.used), formatBytes(sn.refer), formatDate(sn.creation)], actions: snapActions(ds, sn) }));
-      }
+      cells: ["", "", ""] });
+    tbody.appendChild(group);
+    const snaps = state.zfs.snaps.get(ds.name);
+    if (snaps) addRows(group, snaps);
+    else if (group._open) {
+      // Open but not loaded (e.g. after a delete): load it now.
+      setTreeOpen(group, false);
+      group.querySelector(".fold").click();
     }
   };
 
-  const walk = (ds, depth) => {
+  const walk = (ds, depth, parent) => {
     const key = "n:" + ds.name;
-    const isOpen = open.get(key, true);
-    tbody.appendChild(treeRow({
-      depth, name: depth === 0 ? ds.name : ds.name.split("/").pop(), title: ds.mountpoint,
-      expandable: true, isOpen, onToggle: () => { open.flip(key, true); reload(); },
+    const tr = treeRow({
+      parent, depth, name: depth === 0 ? ds.name : ds.name.split("/").pop(), title: ds.mountpoint,
+      expandable: true, isOpen: open.get(key, true),
+      onToggle: (row) => { open.flip(key, true); setTreeOpen(row, !row._open); },
       cells: [formatBytes(ds.used), formatBytes(ds.refer), el("span", { class: "path" }, ds.mountpoint)],
       actions: dsActions(ds),
-    }));
-    if (!isOpen) return;
-    for (const child of childrenOf(ds.name)) walk(child, depth + 1);
-    snapGroup(ds, depth + 1);
+    });
+    tbody.appendChild(tr);
+    for (const child of childrenOf(ds.name)) walk(child, depth + 1, tr);
+    snapGroup(ds, depth + 1, tr);
   };
   const top = datasets.filter((d) => !d.name.includes("/") || !datasets.some((p) => d.name.startsWith(p.name + "/")));
-  for (const ds of top) walk(ds, 0);
+  for (const ds of top) walk(ds, 0, null);
 
   content.appendChild(el("table", { class: "tree" }, [
     el("thead", {}, el("tr", {}, ["Dataset", "Used", "Referenced", "Mountpoint / created", ""].map((h) => el("th", {}, h)))),
