@@ -189,7 +189,11 @@ function buildBtrfsTree(subs) {
     nodes.set(path, n);
     return n;
   };
-  for (const sv of subs) nodeFor(sv.path).sv = sv;
+  for (const sv of subs) {
+    // A received backup is a snapshot too, even a full one (no parent UUID).
+    sv.isSnapshot = sv.isSnapshot || sv.received;
+    nodeFor(sv.path).sv = sv;
+  }
   // Snapshots newest first, everything else A-Z.
   const sortTree = (n) => {
     n.children.sort((a, b) => (a.sv?.isSnapshot && b.sv?.isSnapshot ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name)));
@@ -316,7 +320,7 @@ function renderBtrfsSubvolumes(fs, subs) {
       const count = el("span", { class: "tree-count" }, n ? `${n} snapshot${n === 1 ? "" : "s"}` : "");
       count.hidden = isOpen;
       const badge = !sv ? el("span", { class: "badge ro" }, "folder")
-        : sv.isSnapshot ? el("span", { class: "badge snapshot" }, "snapshot")
+        : sv.isSnapshot ? el("span", { class: "badge snapshot", title: sv.received ? "Received from another server" : "" }, sv.received ? "received" : "snapshot")
         : el("span", { class: "badge" }, "subvolume");
       const tr = treeRow({
         parent, depth, name: [child.name + (sv ? "" : "/"), count],
