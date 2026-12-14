@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14n">
-<!ENTITY md5       "49ff083e38dc6f3a99e1f42c09d697b1">
+<!ENTITY version   "2026.12.14o">
+<!ENTITY md5       "6d837b594d172932c3d6d6ff32f7f7f9">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,8 +13,7 @@
 
 <CHANGES>
 ###&version;
-- btrfs: ask for received UUIDs (-R) so received copies are recognized
-- Send one snapshot by hand; Run now per job
+- Restore from a buddy
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
