@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14k">
-<!ENTITY md5       "33f21d6a712c6e74a9677f63ba24c891">
+<!ENTITY version   "2026.12.14l">
+<!ENTITY md5       "8b408fd09cae86014ff5b81689bc696a">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,8 +13,8 @@
 
 <CHANGES>
 ###&version;
-- README: manual_ snapshot names
-- Manual snapshots are named manual_&lt;date&gt;_&lt;time&gt;
+- Replication: send every snapshot from the newest run
+- Schedules: clearer keep summary (4×15min ... 3mo)
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
