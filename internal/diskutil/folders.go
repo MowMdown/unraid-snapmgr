@@ -121,11 +121,6 @@ func DirSize(path string) (uint64, error) {
 	return strconv.ParseUint(f[0], 10, 64)
 }
 
-// RemoveTree deletes a tree (the old copy after a convert).
-func RemoveTree(path string) error {
-	return run("rm", "-rf", "--one-file-system", path)
-}
-
 func run(name string, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)

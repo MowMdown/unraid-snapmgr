@@ -628,11 +628,12 @@ func handleBtrfsConvert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("pick a folder inside the filesystem"))
 		return
 	}
-	if err := btrfs.ConvertToSubvolume(path); err != nil {
+	old, err := btrfs.ConvertToSubvolume(path)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "converted", "path": path})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "converted", "path": path, "old": old})
 }
 
 func handleZfsFolders(w http.ResponseWriter, r *http.Request) {
@@ -664,9 +665,10 @@ func handleZfsConvert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("dataset and folder are required"))
 		return
 	}
-	if err := zfs.ConvertToDataset(req.Dataset, req.Folder); err != nil {
+	old, err := zfs.ConvertToDataset(req.Dataset, req.Folder)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "converted", "dataset": req.Dataset + "/" + req.Folder})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "converted", "dataset": req.Dataset + "/" + req.Folder, "old": old})
 }

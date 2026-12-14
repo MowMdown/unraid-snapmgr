@@ -488,30 +488,28 @@ func SetProperty(absPath, t, name, value string) error {
 
 // ConvertToSubvolume turns the plain folder at path into a subvolume with
 // the same name and contents. Data is reflinked (no extra space). On any
-// failure before the swap, the original folder is left untouched.
-func ConvertToSubvolume(path string) error {
+// failure before the swap, the original folder is left untouched. The
+// original is kept at the returned path for the user to check and delete.
+func ConvertToSubvolume(path string) (string, error) {
 	if err := diskutil.CheckPlainFolder(path); err != nil {
-		return err
+		return "", err
 	}
 	tmp, old := path+".snapmgr-new", path+".snapmgr-old"
 	if err := CreateSubvolume(tmp); err != nil {
-		return err
+		return "", err
 	}
 	if err := diskutil.CopyContents(path, tmp, "always"); err != nil {
 		_ = DeleteSubvolume(tmp)
-		return fmt.Errorf("copy failed, nothing changed: %w", err)
+		return "", fmt.Errorf("copy failed, nothing changed: %w", err)
 	}
 	if err := os.Rename(path, old); err != nil {
 		_ = DeleteSubvolume(tmp)
-		return fmt.Errorf("could not move folder aside, nothing changed: %w", err)
+		return "", fmt.Errorf("could not move folder aside, nothing changed: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Rename(old, path)
 		_ = DeleteSubvolume(tmp)
-		return fmt.Errorf("could not swap in subvolume, folder restored: %w", err)
+		return "", fmt.Errorf("could not swap in subvolume, folder restored: %w", err)
 	}
-	if err := diskutil.RemoveTree(old); err != nil {
-		return fmt.Errorf("converted, but the old copy at %s could not be removed: %w", old, err)
-	}
-	return nil
+	return old, nil
 }

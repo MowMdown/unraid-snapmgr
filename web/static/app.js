@@ -883,7 +883,7 @@ function openConvertDialog({ what, root, nested, list, convert, done }) {
     try { folders = await list(rel); } catch (err) { body.innerHTML = ""; showError(body, err); return; }
     body.innerHTML = "";
     body.appendChild(el("div", { class: "hint" },
-      `Copies the folder into a new ${what} of the same name, then removes the old folder. ` +
+      `Copies the folder into a new ${what} of the same name. The original is kept as <name>.snapmgr-old for you to delete. ` +
       `Stop Docker containers, VMs and shares using it first.`));
     const crumbs = el("div", { class: "path" }, root + (rel ? "/" + rel : ""));
     body.appendChild(crumbs);
@@ -901,13 +901,14 @@ function openConvertDialog({ what, root, nested, list, convert, done }) {
           ? el("span", { class: "badge" }, `already a ${what}`)
           : el("button", { class: "btn small primary", onclick: async (e) => {
               if (busy) return;
-              if (!confirm(`Convert ${root}/${sub} to a ${what}?\n\nThe data is copied into the new ${what}, then the old folder is deleted. Make sure nothing is using it.`)) return;
+              if (!confirm(`Convert ${root}/${sub} to a ${what}?\n\nThe data is copied into the new ${what}. The original stays as ${sub}.snapmgr-old until you delete it. Make sure nothing is using it.`)) return;
               busy = true;
               e.target.textContent = "Converting\u2026";
               try {
-                await convert(sub);
+                const res = await convert(sub);
                 busy = false;
                 dlg.close();
+                alert(`Converted. The original is kept at:\n${res.old}\n\nCheck the new ${what}, then delete that folder to free the space.`);
                 done();
               } catch (err) {
                 busy = false;
