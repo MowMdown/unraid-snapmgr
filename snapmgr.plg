@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14i">
-<!ENTITY md5       "41241ea0e93f21484fd08af5191bd567">
+<!ENTITY version   "2026.12.14j">
+<!ENTITY md5       "b359043bbd4e4170e23de253a3225802">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,7 +13,9 @@
 
 <CHANGES>
 ###&version;
-- Tree view for btrfs subvolumes and zfs datasets
+- Tree: show received subvolumes as snapshots
+- Buddy names keep the source layout; tidier schedule targets
+- Tree: animated +/- box (from ReCON), rows open and close in place
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
