@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"snapmgr/internal/btrfs"
 	"snapmgr/internal/buddy"
@@ -286,18 +287,49 @@ func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent st
 		return "", fmt.Errorf("%s already has data but no snapshot in common with the source; not overwriting it", t.label())
 	}
 
+	// A run takes several snapshots at once (frequent, hourly, ...); they
+	// all count as newest and all go over.
+	have := map[string]bool{}
+	for _, d := range dst {
+		have[d.Name] = true
+	}
+	newest := src[len(src)-1]
 	var todo []Snap
 	switch {
+	case common == "" && oneStream:
+		// zfs: the first of the newest group in full, then -I to the last
+		// of it brings the rest.
+		for _, s := range src {
+			if s.Time.Equal(newest.Time) {
+				todo = append(todo, s)
+				break
+			}
+		}
+		if todo[0].Name != newest.Name {
+			todo = append(todo, newest)
+		}
 	case common == "":
-		todo = src[len(src)-1:] // first send: newest only, in full
+		// btrfs: the newest group, the first in full, the rest from it.
+		for _, s := range src {
+			if s.Time.Equal(newest.Time) {
+				todo = append(todo, s)
+			}
+		}
 	case oneStream:
-		if src[len(src)-1].Name != common {
-			todo = src[len(src)-1:] // -I common..newest covers everything between
+		if newest.Name != common {
+			todo = []Snap{newest} // -I common..newest covers everything between
 		}
 	default:
-		for i, s := range src {
+		// btrfs: everything not there yet from the common one's time on.
+		var ct time.Time
+		for _, s := range src {
 			if s.Name == common {
-				todo = src[i+1:]
+				ct = s.Time
+			}
+		}
+		for _, s := range src {
+			if !s.Time.Before(ct) && !have[s.Name] {
+				todo = append(todo, s)
 			}
 		}
 	}

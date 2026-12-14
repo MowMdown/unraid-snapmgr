@@ -210,13 +210,24 @@ func parseSnaps(names []string) []Snap {
 			out = append(out, s)
 		}
 	}
+	// Same time: the order they're taken in (frequent first), which is
+	// also their creation order on zfs.
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Time.Equal(out[j].Time) {
-			return out[i].Name < out[j].Name
+			return periodIndex(out[i].Period) < periodIndex(out[j].Period)
 		}
 		return out[i].Time.Before(out[j].Time)
 	})
 	return out
+}
+
+func periodIndex(name string) int {
+	for i, p := range periods {
+		if p.name == name {
+			return i
+		}
+	}
+	return len(periods)
 }
 
 // due returns the periods that need a new snapshot at now.
