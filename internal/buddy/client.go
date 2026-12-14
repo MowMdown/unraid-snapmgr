@@ -173,6 +173,24 @@ func (c Client) Forget(store, name string) error {
 	return c.call(nil, "forget", store, name)
 }
 
+// SendCmd is the ssh command whose output is a full zfs/btrfs stream of
+// the buddy's copy of name@snap (for restores).
+func (c Client) SendCmd(store, name, snap string) *exec.Cmd {
+	return c.Cmd("send", store, name, snap)
+}
+
+// RsyncFrom copies the buddy's copy of name/snap into the folder dst.
+func (c Client) RsyncFrom(store, name, snap, dst string) error {
+	cmd := exec.Command("rsync", "-aHAX", "--numeric-ids", "-e", c.sshCommand(),
+		"root@"+c.Dest.Host+":snapmgr/"+store+"/"+name+"/"+snap+"/", strings.TrimSuffix(dst, "/")+"/")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: rsync: %v: %s", c.Dest.Name, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // RecvCmd is the ssh command that receives one snapshot stream (pipe a
 // send into its stdin).
 func (c Client) RecvCmd(kind, name, snap, base string) *exec.Cmd {

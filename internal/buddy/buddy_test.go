@@ -238,3 +238,23 @@ func TestForgetFolder(t *testing.T) {
 		t.Errorf("forget of a missing backup: %v", err)
 	}
 }
+
+func TestServeRsyncSender(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+	s := Settings{Receive: Receive{Enabled: true, Buddies: []Buddy{{Name: "bob", Key: testKey, Enabled: true, Type: "rsync", Location: filepath.Join(dir, "b")}}}}
+	if err := Save(file, s); err != nil {
+		t.Fatal(err)
+	}
+	const snap = "autosnap_2026-12-14_14-42-12_daily"
+	for _, req := range []string{
+		"rsync --server --sender -logDtpre.iLsfxCIvu --remove-source-files . snapmgr/folder/recon/test/" + snap + "/",
+		"rsync --server --sender -logDtpre.iLsfxCIvu . snapmgr/folder/../etc/" + snap + "/",
+		"rsync --server --sender -logDtpre.iLsfxCIvu . snapmgr/folder/recon/test/notasnap/",
+		"rsync --server --sender -logDtpre.iLsfxCIvu . snapmgr/folder/recon/test/" + snap + "/", // doesn't exist
+	} {
+		if err := serve(file, "bob", req, nil, &strings.Builder{}); err == nil {
+			t.Errorf("accepted %q", req)
+		}
+	}
+}

@@ -26,6 +26,8 @@ import (
 //	rsync --server … . snapmgr/<store>/<name>/<snap>     file-level copy
 //	snapmgr inventory                                    everything stored for you
 //	snapmgr forget  <store> <name>                       delete one whole backup
+//	snapmgr send    <store> <name> <snap>                send a copy back (restore)
+//	rsync --server --sender … . snapmgr/<store>/<name>/<snap>/   restore by rsync
 //
 // <name> is a path like "recon/test" or "cache/appdata", see RemoteName.
 //
@@ -204,6 +206,16 @@ func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer
 		return sp.destroy(rname, snap)
 	case "forget":
 		return sp.forget(rname)
+	case "send":
+		snap, err := snapArg(2)
+		if err != nil {
+			return err
+		}
+		ns, ok := sp.(nativeSpace)
+		if !ok {
+			return errors.New("this store keeps rsync copies; restore them with rsync")
+		}
+		return ns.send(rname, snap, stdout)
 	}
 	return fmt.Errorf("unknown request %q", verb)
 }
@@ -285,6 +297,11 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 	if len(args) < 4 || args[1] != "--server" || args[len(args)-2] != "." {
 		return errors.New("only rsync receives are allowed")
 	}
+	for _, o := range args[2 : len(args)-2] {
+		if o == "--sender" {
+			return serveRsyncSend(s, b, args, stdout)
+		}
+	}
 	// Last arg: snapmgr/<store>/<name>/<snap>
 	p := strings.Split(args[len(args)-1], "/")
 	if len(p) < 4 || p[0] != "snapmgr" || !SnapNameRe.MatchString(p[len(p)-1]) {
@@ -328,6 +345,40 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 	return cmd.Run()
 }
 
+// serveRsyncSend sends one stored snapshot's files back (a restore):
+// `rsync --server --sender <opts> . snapmgr/<store>/<name>/<snap>/`.
+// Read-only: only plain copy options are allowed.
+func serveRsyncSend(s Settings, b Buddy, args []string, stdout io.Writer) error {
+	p := strings.Split(strings.TrimSuffix(args[len(args)-1], "/"), "/")
+	if len(p) < 4 || p[0] != "snapmgr" || !SnapNameRe.MatchString(p[len(p)-1]) {
+		return errors.New("bad rsync source")
+	}
+	rname := strings.Join(p[2:len(p)-1], "/")
+	if !ValidRemoteName(rname) {
+		return errors.New("bad rsync source")
+	}
+	opts := args[2 : len(args)-2]
+	for _, o := range opts {
+		if o != "--sender" && !rsyncShortRe.MatchString(o) && o != "--numeric-ids" {
+			return fmt.Errorf("rsync option %q not allowed", o)
+		}
+	}
+	sp, err := spaceFor(s, b, p[1])
+	if err != nil {
+		return err
+	}
+	src, err := sp.snapPath(rname, p[len(p)-1])
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(src); err != nil {
+		return fmt.Errorf("no snapshot %s of %s here", p[len(p)-1], rname)
+	}
+	cmd := exec.Command("rsync", append(append([]string{"--server"}, opts...), ".", src+"/")...)
+	cmd.Stdout, cmd.Stderr = stdout, os.Stderr
+	return cmd.Run()
+}
+
 // ---- storage spaces ----
 
 // space is one buddy's area in one store.
@@ -337,12 +388,15 @@ type space interface {
 	commit(name string, snaps []string) error    // turn the rsync copy into snapshots
 	destroy(name, snap string) error
 	forget(name string) error // remove the whole backup (not nested ones)
+	// snapPath is the folder holding snapshot snap's files (for restores).
+	snapPath(name, snap string) (string, error)
 }
 
 // nativeSpace also takes zfs/btrfs send streams.
 type nativeSpace interface {
 	space
 	recv(name, snap, base string, stream io.Reader) error
+	send(name, snap string, out io.Writer) error // a full stream back, for restores
 }
 
 // Used is how much buddy b stores here.
@@ -801,4 +855,48 @@ func removeEmptyUp(base, dir string) {
 		}
 		dir = filepath.Dir(dir)
 	}
+}
+
+// ---- restores: send a stored snapshot back ----
+
+func (z zfsSpace) send(name, snap string, out io.Writer) error {
+	// -w: raw, so encrypted backups go back still encrypted (and plain
+	// ones as they are).
+	cmd := exec.Command("zfs", "send", "-w", z.base+"/"+name+"@"+snap)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = out, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("zfs send: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func (z zfsSpace) snapPath(name, snap string) (string, error) {
+	out, err := run(nil, "zfs", "get", "-H", "-o", "value", "mountpoint,mounted", z.base+"/"+name)
+	if err != nil {
+		return "", err
+	}
+	v := strings.Fields(out)
+	if len(v) != 2 || v[1] != "yes" || !strings.HasPrefix(v[0], "/") {
+		return "", fmt.Errorf("%s isn't mounted here, so it can't be read file by file", name)
+	}
+	return filepath.Join(v[0], ".zfs", "snapshot", snap), nil
+}
+
+func (b btrfsSpace) send(name, snap string, out io.Writer) error {
+	cmd := exec.Command("btrfs", "send", "-q", filepath.Join(b.base, name, snap))
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = out, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("btrfs send: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func (b btrfsSpace) snapPath(name, snap string) (string, error) {
+	return filepath.Join(b.base, name, snap), nil
+}
+
+func (f folderSpace) snapPath(name, snap string) (string, error) {
+	return filepath.Join(f.base, name, snap), nil
 }

@@ -289,6 +289,18 @@ function renderBuddyInventory(d, dests, inv) {
 
   const open = treeState("buddy:" + d.name);
   const tbody = el("tbody");
+  const restoreName = (snap) => "restore_" + snap.replace(/^(autosnap|manual)_/, "");
+  const restore = async (src, snap) => {
+    const to = src.kind === "zfs"
+      ? `a new dataset ${src.dataset}_${restoreName(snap)}`
+      : `${src.mount}/.snapshots/${src.path}/${restoreName(snap)}`;
+    if (!confirm(`Copy ${snap} back from ${d.name} to ${to}?\n\nNothing existing is changed.`)) return;
+    try {
+      await api("/api/restore", { method: "POST", body: JSON.stringify({ dest: d.name, kind: src.kind,
+        mount: src.mount || "", path: src.path || "", dataset: src.dataset || "", snap }) });
+      alert("Restoring. Watch the log in the Schedules tab.");
+    } catch (err) { showError(content, err); }
+  };
   const remove = async (name, snap) => {
     const what = snap ? `snapshot ${snap} of ${name}` : `the whole backup ${name} (all its snapshots)`;
     if (!confirm(`Delete ${what} on ${d.name}? This can't be undone.\n\n` +
@@ -321,11 +333,17 @@ function renderBuddyInventory(d, dests, inv) {
       });
       tbody.appendChild(tr);
       walk(child, depth + 1, tr);
+      const src = (inv.sources || {})[child.path];
       for (const sn of snaps) {
         tbody.appendChild(treeRow({
           parent: tr, depth: depth + 1, name: sn.name, title: `${child.path}/${sn.name}`,
           cells: [el("span", { class: "badge snapshot" }, "snapshot"), sn.used ? formatBytes(sn.used) : "\u2013", when(sn.name)],
-          actions: el("div", { class: "row-actions" }, el("button", { class: "btn small danger", onclick: () => remove(child.path, sn.name) }, "Delete")),
+          actions: el("div", { class: "row-actions" }, [
+            el("button", { class: "btn small", disabled: src ? null : "",
+              title: src ? `Copy it back to ${src.label}` : "Its subvolume / dataset isn't on this server",
+              onclick: () => restore(src, sn.name) }, "Restore"),
+            el("button", { class: "btn small danger", onclick: () => remove(child.path, sn.name) }, "Delete"),
+          ]),
         }));
       }
     }

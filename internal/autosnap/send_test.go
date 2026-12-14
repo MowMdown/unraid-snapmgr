@@ -95,3 +95,14 @@ func TestZfsNewestCommonAnyName(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+func TestRestoreName(t *testing.T) {
+	for in, want := range map[string]string{
+		"autosnap_2026-12-14_14-42-12_weekly": "restore_2026-12-14_14-42-12_weekly",
+		"manual_2026-12-14_14-39-25":          "restore_2026-12-14_14-39-25",
+	} {
+		if got := RestoreName(in); got != want {
+			t.Errorf("RestoreName(%s) = %s", in, got)
+		}
+	}
+}

@@ -95,6 +95,11 @@ var dockerID = regexp.MustCompile(`^[0-9a-f]{64}(-init)?$`)
 // subvolumes and datasets. Left out: snapshots (taken or received),
 // .snapshots, buddies' backups stored here, and Docker's layers.
 func handleAutosnapTargets(w http.ResponseWriter, r *http.Request) {
+	out, errs := listTargets()
+	writeJSON(w, http.StatusOK, map[string]any{"targets": out, "errors": errs})
+}
+
+func listTargets() ([]target, []string) {
 	out := []target{}
 	var errs []string
 	var buddyDirs, buddyDatasets []string
@@ -146,7 +151,7 @@ func handleAutosnapTargets(w http.ResponseWriter, r *http.Request) {
 			out = append(out, target{Kind: "zfs", Dataset: ds.Name, Label: ds.Name})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"targets": out, "errors": errs})
+	return out, errs
 }
 
 type autosnapRunRequest struct {
@@ -324,7 +329,21 @@ func handleBuddyInventory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, inv)
+	// Which local subvolume / dataset each backup is of (for restores):
+	// the same name replication gives it.
+	sources := map[string]target{}
+	targets, _ := listTargets()
+	for _, t := range targets {
+		src := t.Dataset
+		if t.Kind == "btrfs" {
+			src = filepath.Base(t.Mount) + "/" + t.Path
+		}
+		sources[buddy.RemoteName(src)] = t
+	}
+	writeJSON(w, http.StatusOK, struct {
+		buddy.Inventory
+		Sources map[string]target `json:"sources"`
+	}{inv, sources})
 }
 
 type buddyDeleteRequest struct {
@@ -425,4 +444,49 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() { _ = cmd.Wait() }()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+}
+
+type restoreRequest struct {
+	Dest    string `json:"dest"` // the buddy it comes from
+	Kind    string `json:"kind"`
+	Mount   string `json:"mount"`
+	Path    string `json:"path"`
+	Dataset string `json:"dataset"`
+	Snap    string `json:"snap"`
+}
+
+// handleRestore copies a snapshot back from a buddy, as `snapmgr autosnap
+// --restore` (logged with the scheduled runs).
+func handleRestore(w http.ResponseWriter, r *http.Request) {
+	var req restoreRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if !buddy.SnapNameRe.MatchString(req.Snap) || req.Dest == "" {
+		writeError(w, http.StatusBadRequest, errors.New("bad request"))
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	args := []string{"autosnap", "--restore", req.Snap, "--from", req.Dest, "--kind", req.Kind}
+	if req.Kind == "zfs" {
+		args = append(args, "--dataset", req.Dataset)
+	} else {
+		args = append(args, "--mount", req.Mount, "--path", req.Path)
+	}
+	cmd := exec.Command(self, args...)
+	if err := cmd.Start(); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	go func() { _ = cmd.Wait() }()
+	name := req.Dataset + "_" + autosnap.RestoreName(req.Snap)
+	if req.Kind == "btrfs" {
+		name = filepath.Join(req.Mount, ".snapshots", req.Path, autosnap.RestoreName(req.Snap))
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "to": name})
 }

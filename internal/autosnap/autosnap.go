@@ -385,7 +385,8 @@ func runJob(j Job, s buddy.Settings, opt Options) error {
 // logFile and holds a lock so runs never overlap.
 // Main runs `snapmgr autosnap [--dry-run] [--job NAME]`, or sends one
 // snapshot by hand: `snapmgr autosnap --send SNAP --kind K (--mount M
-// --path P | --dataset D) (--to BUDDY | --target T)`.
+// --path P | --dataset D) (--to BUDDY | --target T)`, or restores one
+// from a buddy: `... --restore SNAP --kind K ... --from BUDDY`.
 func Main(args []string, jobsFile, settingsFile, logFile string) int {
 	opt := Options{Now: time.Now()}
 	flags := map[string]string{}
@@ -431,6 +432,19 @@ func Main(args []string, jobsFile, settingsFile, logFile string) int {
 		if err := buddy.SyncAuthorizedKeys(s); err != nil {
 			log.Printf("authorized_keys: %v", err)
 		}
+	}
+	if snap := flags["restore"]; snap != "" {
+		j := Job{Kind: flags["kind"], Mount: flags["mount"], Path: flags["path"], Dataset: flags["dataset"],
+			Replicate: Replication{Dest: flags["from"]}}
+		dest, err := Restore(j, snap, s, opt)
+		if err != nil {
+			log.Printf("%s: ERROR restoring %s: %v", j.Name(), snap, err)
+			return 1
+		}
+		if !opt.DryRun {
+			log.Printf("%s: restored %s to %s", j.Name(), snap, dest)
+		}
+		return 0
 	}
 	if snap := flags["send"]; snap != "" {
 		j := Job{Kind: flags["kind"], Mount: flags["mount"], Path: flags["path"], Dataset: flags["dataset"],
