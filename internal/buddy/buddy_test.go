@@ -25,8 +25,8 @@ func TestSyncAuthorizedKeys(t *testing.T) {
 	own := "ssh-ed25519 AAAAOWNKEY me@laptop\n"
 	os.WriteFile(AuthorizedKeysFile, []byte(own), 0o600)
 
-	s := Settings{Receive: Receive{Enabled: true, ZfsRoot: "tank/b", Buddies: []Buddy{
-		{Name: "bob", Key: testKey, Enabled: true},
+	s := Settings{Receive: Receive{Enabled: true, Buddies: []Buddy{
+		{Name: "bob", Key: testKey, Enabled: true, Type: "zfs", Location: "tank/b/bob"},
 		{Name: "off", Key: testKey, Enabled: false},
 	}}}
 	if err := SyncAuthorizedKeys(s); err != nil {
@@ -51,7 +51,7 @@ func TestSyncAuthorizedKeys(t *testing.T) {
 func TestServeRejects(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "settings.json")
-	s := Settings{Receive: Receive{Enabled: true, ZfsRoot: "tank/b", Buddies: []Buddy{{Name: "bob", Key: testKey, Enabled: true}}}}
+	s := Settings{Receive: Receive{Enabled: true, Buddies: []Buddy{{Name: "bob", Key: testKey, Enabled: true, Type: "zfs", Location: "tank/b/bob"}}}}
 	if err := Save(file, s); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestChooseMode(t *testing.T) {
 
 func TestServeRsyncRejects(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
-	s := Settings{Receive: Receive{Enabled: true, FolderRoot: t.TempDir(), Buddies: []Buddy{{Name: "bob", Key: testKey, Enabled: true}}}}
+	s := Settings{Receive: Receive{Enabled: true, Buddies: []Buddy{{Name: "bob", Key: testKey, Enabled: true, Type: "rsync", Location: t.TempDir()}}}}
 	if err := Save(file, s); err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +120,34 @@ func TestServeRsyncRejects(t *testing.T) {
 	} {
 		if err := serve(file, "bob", req, nil, &strings.Builder{}); err == nil {
 			t.Errorf("accepted %q", req)
+		}
+	}
+}
+
+func TestValidateLocations(t *testing.T) {
+	b := func(name, loc string) Buddy {
+		typ := "zfs"
+		if strings.HasPrefix(loc, "/") {
+			typ = "rsync"
+		}
+		return Buddy{Name: name, Key: testKey, Enabled: true, Type: typ, Location: loc}
+	}
+	for _, c := range []struct {
+		buddies []Buddy
+		ok      bool
+	}{
+		{[]Buddy{b("a", "tank/backups/a"), b("b", "/mnt/disk3/backups/b")}, true},
+		{[]Buddy{b("a", "")}, false},                         // enabled, no location
+		{[]Buddy{b("a", "tank")}, false},                     // whole pool
+		{[]Buddy{b("a", "/mnt")}, false},                     // too shallow
+		{[]Buddy{b("a", "/mnt/x/../y")}, false},              // not clean
+		{[]Buddy{b("a", "tank/x"), b("b", "tank/x")}, false}, // shared
+		{[]Buddy{{Name: "a", Key: testKey, Enabled: true, Type: "zfs", Location: "/mnt/disk3/a"}}, false}, // zfs wants a dataset
+		{[]Buddy{{Name: "a", Key: testKey, Enabled: true, Type: "", Location: "tank/a"}}, false},          // no type
+	} {
+		err := Settings{Receive: Receive{Enabled: true, Buddies: c.buddies}}.Validate()
+		if (err == nil) != c.ok {
+			t.Errorf("%+v: err = %v", c.buddies, err)
 		}
 	}
 }

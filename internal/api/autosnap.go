@@ -189,12 +189,19 @@ func handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	key, keyErr := buddy.OwnKey()
 	usage := map[string]uint64{}
+	stores := map[string]string{}
 	for _, b := range s.Receive.Buddies {
-		if u, err := buddy.Used(s, b.Name); err == nil {
+		if b.Location == "" {
+			continue
+		}
+		if store, _, err := buddy.StoreOf(b); err == nil {
+			stores[b.Name] = store
+		}
+		if u, err := buddy.Used(b); err == nil {
 			usage[b.Name] = u
 		}
 	}
-	resp := map[string]any{"settings": s, "publicKey": key, "usage": usage}
+	resp := map[string]any{"settings": s, "publicKey": key, "usage": usage, "stores": stores}
 	if keyErr != nil {
 		resp["publicKeyError"] = keyErr.Error()
 	}
@@ -219,9 +226,8 @@ func handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Apply quota changes to buddies that already have a zfs dataset here.
-	if s.Receive.ZfsRoot != "" {
-		for _, b := range s.Receive.Buddies {
-			ds := s.Receive.ZfsRoot + "/" + b.Name
+	for _, b := range s.Receive.Buddies {
+		if store, ds, err := buddy.StoreOf(b); err == nil && store == "zfs" {
 			if _, err := zfs.Mountpoint(ds); err == nil || !strings.Contains(err.Error(), "does not exist") {
 				_ = buddy.ApplyZfsQuota(ds, b.QuotaGB)
 			}

@@ -480,7 +480,7 @@ h2.section { font-size: 13px; margin: 22px 0 6px; color: var(--text-muted); }
 /* ---- settings ---- */
 
 .settings-section { margin-bottom: 26px; }
-.settings-section textarea, .settings-section input[type=text], .settings-section input[type=number] {
+.settings-section textarea, .settings-section input[type=text], .settings-section input[type=number], .settings-section select {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);

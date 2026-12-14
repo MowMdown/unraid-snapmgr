@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // The receive side. sshd runs `snapmgr receive --buddy NAME` for a buddy's
@@ -27,7 +28,7 @@ import (
 // <store> is where it lands on this server: "zfs" (dataset), "btrfs"
 // (folder on btrfs) or "folder" (any filesystem, hardlink copies). <name>
 // is the sender's RemoteName for a source; everything for buddy B lives
-// under <root>/B/<name>. Only autosnap_* snapshots can be made or removed.
+// under B's own location/<name>. Only autosnap_* snapshots can be made or removed.
 
 var remoteNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$`)
 var autosnapRe = regexp.MustCompile(`^autosnap_\d{4}-\d\d-\d\d_\d\d[-:]\d\d[-:]\d\d_(frequent|hourly|daily|weekly|monthly|yearly)$`)
@@ -85,9 +86,20 @@ func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer
 	verb, args := args[0], args[1:]
 
 	if verb == "info" {
-		info := Info{Protocol: Protocol, Buddy: name, Zfs: s.Receive.ZfsRoot != "", Btrfs: s.Receive.BtrfsRoot != "",
-			Folder: s.Receive.FolderRoot != "", QuotaBytes: uint64(b.QuotaGB) << 30}
-		info.UsedBytes, _ = Used(s, name)
+		info := Info{Protocol: Protocol, Buddy: name, QuotaBytes: uint64(b.QuotaGB) << 30}
+		store, _, err := StoreOf(b)
+		if err != nil {
+			return err
+		}
+		switch store {
+		case "zfs":
+			info.Zfs = true
+		case "btrfs":
+			info.Btrfs = true
+		default:
+			info.Folder = true
+		}
+		info.UsedBytes, _ = Used(b)
 		return json.NewEncoder(stdout).Encode(info)
 	}
 
@@ -165,31 +177,61 @@ func checkQuota(s Settings, b Buddy) error {
 	if b.QuotaGB <= 0 {
 		return nil
 	}
-	if u, err := Used(s, b.Name); err == nil && u >= uint64(b.QuotaGB)<<30 {
+	if u, err := Used(b); err == nil && u >= uint64(b.QuotaGB)<<30 {
 		return fmt.Errorf("your quota of %d GB on this server is full", b.QuotaGB)
 	}
 	return nil
 }
 
+// StoreOf returns how buddy b's backups are kept here ("zfs", "btrfs" or
+// "folder" for rsync) and the dataset or folder to use. A btrfs location
+// must really be on btrfs.
+func StoreOf(b Buddy) (store, base string, err error) {
+	loc := strings.TrimRight(strings.TrimSpace(b.Location), "/")
+	if loc == "" {
+		return "", "", errors.New("no storage location set for you on this server")
+	}
+	switch b.Type {
+	case "zfs":
+		return "zfs", loc, nil
+	case "rsync":
+		return "folder", loc, nil
+	case "btrfs":
+		// The folder may not exist yet: check the nearest existing parent.
+		p := loc
+		for {
+			if _, err := os.Stat(p); err == nil || filepath.Dir(p) == p {
+				break
+			}
+			p = filepath.Dir(p)
+		}
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(p, &st); err != nil {
+			return "", "", err
+		}
+		if uint32(st.Type) != 0x9123683E {
+			return "", "", fmt.Errorf("%s is set as btrfs but isn't on a btrfs filesystem", loc)
+		}
+		return "btrfs", loc, nil
+	}
+	return "", "", fmt.Errorf("unknown storage type %q", b.Type)
+}
+
 func spaceFor(s Settings, b Buddy, store string) (space, error) {
+	have, base, err := StoreOf(b)
+	if err != nil {
+		return nil, err
+	}
+	if have != store {
+		return nil, fmt.Errorf("this server keeps your backups as %s, not %s", have, store)
+	}
 	switch store {
 	case "zfs":
-		if s.Receive.ZfsRoot == "" {
-			return nil, errors.New("this server doesn't offer zfs storage")
-		}
-		return zfsSpace{base: s.Receive.ZfsRoot + "/" + b.Name, quotaGB: b.QuotaGB}, nil
+		return zfsSpace{base: base, quotaGB: b.QuotaGB}, nil
 	case "btrfs":
-		if s.Receive.BtrfsRoot == "" {
-			return nil, errors.New("this server doesn't offer btrfs storage")
-		}
-		return btrfsSpace{base: filepath.Join(s.Receive.BtrfsRoot, b.Name)}, nil
-	case "folder":
-		if s.Receive.FolderRoot == "" {
-			return nil, errors.New("this server doesn't offer folder storage")
-		}
-		return folderSpace{base: filepath.Join(s.Receive.FolderRoot, b.Name)}, nil
+		return btrfsSpace{base: base}, nil
 	}
-	return nil, fmt.Errorf("unknown store %q", store)
+	return folderSpace{base: base}, nil
 }
 
 // ---- rsync ----
@@ -263,53 +305,55 @@ type nativeSpace interface {
 	recv(name, snap, base string, stream io.Reader) error
 }
 
-// Used is how much buddy name stores here, across all stores.
-func Used(s Settings, name string) (uint64, error) {
-	var total uint64
-	if s.Receive.ZfsRoot != "" {
-		if out, err := run(nil, "zfs", "get", "-Hp", "-o", "value", "used", s.Receive.ZfsRoot+"/"+name); err == nil {
-			n, _ := strconv.ParseUint(strings.TrimSpace(out), 10, 64)
-			total += n
-		}
+// Used is how much buddy b stores here.
+func Used(b Buddy) (uint64, error) {
+	store, base, err := StoreOf(b)
+	if err != nil {
+		return 0, err
 	}
-	if s.Receive.BtrfsRoot != "" {
-		dir := filepath.Join(s.Receive.BtrfsRoot, name)
-		if _, err := os.Stat(dir); err == nil {
-			// Exclusive + set-shared = real space used by the whole set.
-			out, err := run(nil, "btrfs", "filesystem", "du", "-s", "--raw", dir)
-			if err != nil {
-				return total, err
-			}
-			lines := strings.Split(strings.TrimSpace(out), "\n")
-			f := strings.Fields(lines[len(lines)-1])
-			if len(f) >= 3 {
-				excl, _ := strconv.ParseUint(f[1], 10, 64)
-				shared, _ := strconv.ParseUint(f[2], 10, 64)
-				total += excl + shared
-			}
+	switch store {
+	case "zfs":
+		out, err := run(nil, "zfs", "get", "-Hp", "-o", "value", "used", base)
+		if err != nil {
+			return 0, nil // not created yet
 		}
-	}
-	if s.Receive.FolderRoot != "" {
-		dir := filepath.Join(s.Receive.FolderRoot, name)
-		if _, err := os.Stat(dir); err == nil {
-			// One du run counts each hardlinked file once.
-			out, err := run(nil, "du", "-sb", dir)
-			if err != nil {
-				return total, err
-			}
-			if f := strings.Fields(out); len(f) > 0 {
-				n, _ := strconv.ParseUint(f[0], 10, 64)
-				total += n
-			}
+		return strconv.ParseUint(strings.TrimSpace(out), 10, 64)
+	case "btrfs":
+		if _, err := os.Stat(base); err != nil {
+			return 0, nil
 		}
+		// Exclusive + set-shared = real space used by the whole set.
+		out, err := run(nil, "btrfs", "filesystem", "du", "-s", "--raw", base)
+		if err != nil {
+			return 0, err
+		}
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		f := strings.Fields(lines[len(lines)-1])
+		if len(f) < 3 {
+			return 0, nil
+		}
+		excl, _ := strconv.ParseUint(f[1], 10, 64)
+		shared, _ := strconv.ParseUint(f[2], 10, 64)
+		return excl + shared, nil
 	}
-	return total, nil
+	if _, err := os.Stat(base); err != nil {
+		return 0, nil
+	}
+	// One du run counts each hardlinked file once.
+	out, err := run(nil, "du", "-sb", base)
+	if err != nil {
+		return 0, err
+	}
+	if f := strings.Fields(out); len(f) > 0 {
+		return strconv.ParseUint(f[0], 10, 64)
+	}
+	return 0, nil
 }
 
 // zfs: native receives into <base>/<name> (never mounted, read-only);
 // rsync copies into a mounted <base>/<name>, then `zfs snapshot`.
 type zfsSpace struct {
-	base    string // <ZfsRoot>/<buddy>
+	base    string // the buddy's dataset
 	quotaGB int
 }
 
@@ -405,7 +449,7 @@ func (z zfsSpace) destroy(name, snap string) error {
 // directly; rsync copies go into the <base>/<name>/live subvolume, which
 // is then snapshotted read-only.
 type btrfsSpace struct {
-	base string // <BtrfsRoot>/<buddy>
+	base string // the buddy's folder
 }
 
 const liveDir = "live"
@@ -465,7 +509,7 @@ func (b btrfsSpace) destroy(name, snap string) error {
 // files are hardlinks to the previous one (rsync --link-dest). A copy is
 // written to <snap>.incomplete and renamed when done.
 type folderSpace struct {
-	base string // <FolderRoot>/<buddy>
+	base string // the buddy's folder
 }
 
 func (f folderSpace) list(name string) (bool, []string, error) {

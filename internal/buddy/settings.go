@@ -42,15 +42,17 @@ type Buddy struct {
 	Key     string `json:"key"`     // their snapmgr public key
 	QuotaGB int    `json:"quotaGB"` // 0 = no limit
 	Enabled bool   `json:"enabled"`
+	// Type is how their backups are kept here: "zfs" (Location is a
+	// dataset), "btrfs" (a folder on btrfs) or "rsync" (a folder on any
+	// filesystem, hardlink copies).
+	Type     string `json:"type"`
+	Location string `json:"location"`
 }
 
 // Receive is this server's side as a backup buddy.
 type Receive struct {
-	Enabled    bool    `json:"enabled"`
-	ZfsRoot    string  `json:"zfsRoot"`    // parent dataset for buddies, e.g. tank/buddies ("" = none)
-	BtrfsRoot  string  `json:"btrfsRoot"`  // folder on a btrfs filesystem ("" = none)
-	FolderRoot string  `json:"folderRoot"` // folder on any filesystem, hardlink copies ("" = none)
-	Buddies    []Buddy `json:"buddies"`
+	Enabled bool    `json:"enabled"`
+	Buddies []Buddy `json:"buddies"`
 }
 
 // Settings is settings.json.
@@ -102,19 +104,8 @@ func (s Settings) Validate() error {
 		}
 	}
 	r := s.Receive
-	if r.ZfsRoot != "" && (!datasetRe.MatchString(r.ZfsRoot) || strings.Contains(r.ZfsRoot, "@")) {
-		return fmt.Errorf("bad zfs dataset %q", r.ZfsRoot)
-	}
-	if r.BtrfsRoot != "" && (!strings.HasPrefix(r.BtrfsRoot, "/") || filepath.Clean(r.BtrfsRoot) == "/") {
-		return fmt.Errorf("btrfs folder must be an absolute path like /mnt/cache/buddies")
-	}
-	if r.FolderRoot != "" && (!strings.HasPrefix(r.FolderRoot, "/") || filepath.Clean(r.FolderRoot) == "/") {
-		return fmt.Errorf("folder must be an absolute path like /mnt/disk3/buddies")
-	}
-	if r.Enabled && r.ZfsRoot == "" && r.BtrfsRoot == "" && r.FolderRoot == "" {
-		return errors.New("to receive, set at least one place for buddy data")
-	}
 	seen = map[string]bool{}
+	locs := map[string]string{}
 	for _, b := range r.Buddies {
 		if !nameRe.MatchString(b.Name) {
 			return fmt.Errorf("buddy name %q: use letters, digits, _ and - (max 40)", b.Name)
@@ -129,6 +120,26 @@ func (s Settings) Validate() error {
 		if b.QuotaGB < 0 {
 			return fmt.Errorf("buddy %s: quota can't be negative", b.Name)
 		}
+		loc := strings.TrimRight(b.Location, "/")
+		switch {
+		case loc == "" && b.Enabled && r.Enabled:
+			return fmt.Errorf("buddy %s: set where their backups go", b.Name)
+		case loc == "":
+		case b.Type == "zfs":
+			if !datasetRe.MatchString(loc) || strings.Contains(loc, "@") || !strings.Contains(loc, "/") {
+				return fmt.Errorf("buddy %s: zfs needs a dataset like tank/backups/%s", b.Name, b.Name)
+			}
+		case b.Type == "btrfs" || b.Type == "rsync":
+			if !strings.HasPrefix(loc, "/") || filepath.Clean(loc) != loc || strings.Count(loc, "/") < 2 {
+				return fmt.Errorf("buddy %s: %s needs a full folder path like /mnt/disk3/backups/%s", b.Name, b.Type, b.Name)
+			}
+		default:
+			return fmt.Errorf("buddy %s: pick zfs, btrfs or rsync", b.Name)
+		}
+		if other, ok := locs[loc]; ok && loc != "" {
+			return fmt.Errorf("buddies %s and %s can't share %s", other, b.Name, loc)
+		}
+		locs[loc] = b.Name
 	}
 	return nil
 }

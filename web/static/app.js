@@ -611,36 +611,53 @@ async function renderSettings() {
   const rcv = s.receive;
   const enabled = el("input", { type: "checkbox" });
   enabled.checked = !!rcv.enabled;
-  const zfsRoot = el("input", { type: "text", value: rcv.zfsRoot || "", placeholder: "tank/buddies (empty = don't offer)" });
-  const btrfsRoot = el("input", { type: "text", value: rcv.btrfsRoot || "", placeholder: "/mnt/cache/buddies (empty = don't offer)" });
-  const folderRoot = el("input", { type: "text", value: rcv.folderRoot || "", placeholder: "/mnt/disk3/buddies (empty = don't offer)" });
   const buddyBody = el("tbody");
   const buddyRow = (b) => {
     const name = el("input", { type: "text", value: b.name || "", placeholder: "alice" });
     const key = el("textarea", { placeholder: "ssh-ed25519 AAAA\u2026 snapmgr@theirserver" });
     key.value = b.key || "";
     const quota = el("input", { type: "number", min: "0", value: String(b.quotaGB || 0) });
+    const type = el("select", {}, [
+      el("option", { value: "zfs" }, "zfs"),
+      el("option", { value: "btrfs" }, "btrfs"),
+      el("option", { value: "rsync" }, "rsync"),
+    ]);
+    type.value = b.type || "zfs";
+    const location = el("input", { type: "text", value: b.location || "" });
+    const typeHint = el("div", { class: "hint" });
+    const placeholders = {
+      zfs: ["tank/backups/NAME", "Dataset. Native zfs sends; others rsync in + zfs snapshots."],
+      btrfs: ["/mnt/cache/backups/NAME", "Folder on btrfs. Native btrfs sends; others rsync in + btrfs snapshots."],
+      rsync: ["/mnt/disk3/backups/NAME", "Folder on any filesystem. rsync with hardlink copies."],
+    };
+    const updateType = () => {
+      const [ph, hint] = placeholders[type.value];
+      location.placeholder = ph.replace("NAME", name.value.trim() || "name");
+      typeHint.textContent = hint;
+    };
+    type.onchange = updateType;
+    name.addEventListener("input", updateType);
+    updateType();
     const on = el("input", { type: "checkbox" });
     on.checked = b.enabled !== false;
     const used = resp.usage && resp.usage[b.name] !== undefined ? formatBytes(resp.usage[b.name]) : "\u2013";
     const tr = el("tr", {}, [
-      el("td", {}, name), el("td", {}, key), el("td", {}, [quota, el("div", { class: "hint" }, `used ${used}`)]),
+      el("td", {}, name), el("td", {}, key),
+      el("td", {}, [type, location, typeHint]),
+      el("td", {}, [quota, el("div", { class: "hint" }, `used ${used}`)]),
       el("td", {}, on),
       el("td", {}, el("button", { class: "btn small danger", onclick: () => tr.remove() }, "Remove")),
     ]);
-    tr.read = () => ({ name: name.value.trim(), key: key.value.trim(), quotaGB: parseInt(quota.value, 10) || 0, enabled: on.checked });
+    tr.read = () => ({ name: name.value.trim(), key: key.value.trim(), quotaGB: parseInt(quota.value, 10) || 0,
+      enabled: on.checked, type: type.value, location: location.value.trim() });
     return tr;
   };
   for (const b of rcv.buddies) buddyBody.appendChild(buddyRow(b));
-  const field = (label, input, hint) => el("div", { class: "field" }, [el("label", {}, label), input, hint ? el("div", { class: "hint" }, hint) : null]);
   content.appendChild(el("div", { class: "settings-section" }, [
     el("h2", { class: "section" }, "Receive from buddies"),
     el("div", { class: "field checkbox" }, [enabled, el("label", {}, "Accept backups from the buddies below")]),
-    field("zfs dataset for buddy data", zfsRoot, "zfs senders get native sends here (encrypted datasets stay encrypted)."),
-    field("btrfs folder for buddy data", btrfsRoot, "btrfs senders get native sends here."),
-    field("Folder on any filesystem", folderRoot, "Fallback for everyone else: rsync with hardlink copies."),
-    el("div", { class: "hint" }, "Senders use the best match: same filesystem first, then rsync into zfs/btrfs snapshots, then the folder."),
-    el("table", {}, [el("thead", {}, el("tr", {}, ["Buddy", "Their key", "Quota (GB, 0 = none)", "On", ""].map((h) => el("th", {}, h)))), buddyBody]),
+    el("div", { class: "hint" }, "Each buddy gets their own place. Encrypted zfs datasets stay encrypted on a zfs location."),
+    el("table", {}, [el("thead", {}, el("tr", {}, ["Buddy", "Their key", "Store as / at", "Quota (GB, 0 = none)", "On", ""].map((h) => el("th", {}, h)))), buddyBody]),
     el("button", { class: "btn small", onclick: () => buddyBody.appendChild(buddyRow({})) }, "+ Add buddy"),
   ]));
 
@@ -648,15 +665,16 @@ async function renderSettings() {
     const body = {
       destinations: [...destBody.children].map((tr) => tr.read()).filter((d) => d.name || d.host),
       receive: {
-        enabled: enabled.checked, zfsRoot: zfsRoot.value.trim(), btrfsRoot: btrfsRoot.value.trim(),
-        folderRoot: folderRoot.value.trim(),
+        enabled: enabled.checked,
         buddies: [...buddyBody.children].map((tr) => tr.read()).filter((b) => b.name || b.key),
       },
     };
     msg.innerHTML = "";
     try {
       await api("/api/settings", { method: "PUT", body: JSON.stringify(body) });
-      msg.appendChild(el("div", { class: "hint" }, "Saved."));
+      const warn = !body.receive.enabled && body.receive.buddies.length
+        ? " Receiving is off, so these buddies can't connect yet." : "";
+      msg.appendChild(el("div", { class: "hint" }, "Saved." + warn));
     } catch (err) { showError(msg, err); }
   }
 }
