@@ -106,3 +106,33 @@ func TestRestoreName(t *testing.T) {
 		}
 	}
 }
+
+func TestSectionWriter(t *testing.T) {
+	var b strings.Builder
+	w := &sectionWriter{w: &b}
+	for _, l := range []string{
+		"2026/12/14 15:36:51 run start: 2 of 2 jobs enabled",
+		"2026/12/14 15:36:51 btrfs:/mnt/disks/recon/test: take autosnap_2026-12-14_15-36-51_frequent",
+		"2026/12/14 15:36:52 btrfs:/mnt/disks/recon/test: ok, 5 autosnaps kept, 5 taken, 0 pruned",
+		"2026/12/14 15:36:52 zfs:cache/appdata: ok, 3 autosnaps kept, 0 taken, 0 pruned",
+		"2026/12/14 15:36:53 run done in 2.051s: 2 ok, 0 failed",
+		"2026/12/14 15:37:30 btrfs:/mnt/disks/recon/test: send manual_x, by hand",
+	} {
+		w.Write([]byte(l + "\n"))
+	}
+	want := `
+═══ 2026-12-14 15:36:51 · run start: 2 of 2 jobs enabled
+  ── btrfs:/mnt/disks/recon/test
+     15:36:51  take autosnap_2026-12-14_15-36-51_frequent
+     15:36:52  ok, 5 autosnaps kept, 5 taken, 0 pruned
+  ── zfs:cache/appdata
+     15:36:52  ok, 3 autosnaps kept, 0 taken, 0 pruned
+═══ 15:36:53 · run done in 2.051s: 2 ok, 0 failed
+
+─── 2026-12-14 15:37:30 · btrfs:/mnt/disks/recon/test
+     15:37:30  send manual_x, by hand
+`
+	if b.String() != want {
+		t.Errorf("got:\n%s\nwant:\n%s", b.String(), want)
+	}
+}

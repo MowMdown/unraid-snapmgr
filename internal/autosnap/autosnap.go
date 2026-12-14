@@ -400,13 +400,14 @@ func Main(args []string, jobsFile, settingsFile, logFile string) int {
 			i++
 		}
 	}
+	log.SetOutput(&sectionWriter{w: os.Stderr})
 	if logFile != "" && !opt.DryRun {
 		if fi, err := os.Stat(logFile); err == nil && fi.Size() > 2<<20 {
 			_ = os.Rename(logFile, logFile+".1")
 		}
 		if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			defer f.Close()
-			log.SetOutput(f)
+			log.SetOutput(&sectionWriter{w: f})
 		}
 	}
 	lock, err := os.OpenFile("/var/run/snapmgr-autosnap.lock", os.O_CREATE|os.O_RDWR, 0o644)
