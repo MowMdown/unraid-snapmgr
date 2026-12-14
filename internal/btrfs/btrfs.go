@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"snapmgr/internal/diskutil"
 )
@@ -326,6 +327,39 @@ func CreateSnapshot(sourceAbsPath, destAbsPath string, readonly bool) error {
 	args = append(args, sourceAbsPath, destAbsPath)
 	_, err := runBtrfs(args...)
 	return err
+}
+
+// SnapshotDir is the folder, at the top level of each filesystem, that
+// holds all snapshots: SnapshotDir/<source path>/<timestamp>.
+const SnapshotDir = ".snapshots"
+
+// SnapshotToStore snapshots src (a path under top) into
+// top/.snapshots/<path of src>/<timestamp> and returns the new path.
+// .snapshots is created as a subvolume the first time, so snapshots of
+// the top level don't pull it in.
+func SnapshotToStore(top, src string, readonly bool) (string, error) {
+	rel, err := filepath.Rel(top, src)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("%s is not a subvolume under %s", src, top)
+	}
+	if rel == SnapshotDir || strings.HasPrefix(rel, SnapshotDir+"/") {
+		return "", fmt.Errorf("can't snapshot inside %s", SnapshotDir)
+	}
+	store := filepath.Join(top, SnapshotDir)
+	if _, err := os.Lstat(store); os.IsNotExist(err) {
+		if err := CreateSubvolume(store); err != nil {
+			return "", err
+		}
+	}
+	dir := filepath.Join(store, rel)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(dir, time.Now().Format("2006-01-02_15-04-05"))
+	if err := CreateSnapshot(src, dest, readonly); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 // DeleteSubvolume deletes (destroys) a subvolume or snapshot at absPath.

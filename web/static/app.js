@@ -204,9 +204,9 @@ function renderBtrfsSubvolumes(fs, subs) {
                          ? el("span", { class: "badge snapshot" }, "snapshot")
                          : el("span", { class: "badge" }, "subvolume")),
                          el("td", {}, el("div", { class: "row-actions" }, [
-                           el("button", {
+                           sv.path === ".snapshots" || sv.path.startsWith(".snapshots/") ? null : el("button", {
                              class: "btn small primary",
-                             onclick: () => quickBtrfsSnapshot(fs, { ...sv, absPath: effectiveAbsPath })
+                             onclick: () => quickBtrfsSnapshot(fs, sv)
                            }, "Snapshot"),
                            el("button", { class: "btn small", onclick: () => openPropertiesDialog({
                              kind: "btrfs", target: effectiveAbsPath, label: "/" + sv.path,
@@ -271,43 +271,13 @@ function openBtrfsCreateSubvolumeDialog(fs) {
   dlg.querySelector("[data-close]").onclick = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };
 }
 
-// btrfsSnapshotDestPath builds a destination path (relative to the
-// filesystem's mountpoint) that sits right next to the source subvolume --
-// i.e. it's a *sibling* of sv, not nested inside it. This is computed
-// entirely from sv.path (already relative to the mountpoint), so it never
-// touches the mountpoint/absPath and can never accidentally produce
-// something that looks like an absolute path or a ".." escape:
-//   "data"          -> "data-2026-07-02-15-30-00"
-//   "appdata/plex"  -> "appdata/plex-2026-07-02-15-30-00"
-function btrfsSnapshotDestPath(sv, stamp) {
-  const cleanPath = sv.path.replace(/^\/+|\/+$/g, "");
-
-  if (!cleanPath) return `@-${stamp}`;
-
-  const parts = cleanPath.split("/");
-  const base = parts.pop();
-  const dir = parts.join("/");
-  const name = `${base}-${stamp}`;
-  return dir ? `${dir}/${name}` : name;
-}
-
-// quickBtrfsSnapshot creates a read-only snapshot of sv right next to it,
-// named with the current date/time -- no dialog, mirroring the
-// auto-named-default feel of the zfs "New snapshot" flow but skipping the
-// prompt entirely since there's nothing left for the user to choose.
+// quickBtrfsSnapshot takes a read-only snapshot of sv into
+// .snapshots/<path>/<timestamp> at the filesystem's top level.
 async function quickBtrfsSnapshot(fs, sv) {
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const destRelPath = btrfsSnapshotDestPath(sv, stamp);
-
   try {
     await api("/api/btrfs/snapshots", {
       method: "POST",
-      body: JSON.stringify({
-        mount: fs.mountpoint,
-        sourceAbsPath: sv.absPath,
-        destRelPath: destRelPath,
-        readOnly: true,
-      }),
+      body: JSON.stringify({ mount: fs.mountpoint, sourceRelPath: sv.path, readOnly: true }),
     });
     selectBtrfsFilesystem(fs);
   } catch (err) {

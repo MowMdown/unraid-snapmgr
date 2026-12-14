@@ -225,10 +225,10 @@ func handleBtrfsSetProperty(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "property set"})
 }
 
+// Snapshots always go to <top>/.snapshots/<source path>/<timestamp>.
 type btrfsSnapshotRequest struct {
 	Mount         string `json:"mount"`
-	SourceAbsPath string `json:"sourceAbsPath"`
-	DestRelPath   string `json:"destRelPath"`
+	SourceRelPath string `json:"sourceRelPath"`
 	ReadOnly      bool   `json:"readOnly"`
 }
 
@@ -238,23 +238,22 @@ func handleBtrfsCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.Mount == "" || req.SourceAbsPath == "" || req.DestRelPath == "" {
-		writeError(w, http.StatusBadRequest, errors.New("mount, sourceAbsPath and destRelPath are required"))
+	if req.Mount == "" || req.SourceRelPath == "" {
+		writeError(w, http.StatusBadRequest, errors.New("mount and sourceRelPath are required"))
 		return
 	}
-
 	top, err := btrfs.TopPath(req.Mount)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	dest, err := safeJoin(top, req.DestRelPath)
+	src, err := safeJoin(top, req.SourceRelPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-
-	if err := btrfs.CreateSnapshot(req.SourceAbsPath, dest, req.ReadOnly); err != nil {
+	dest, err := btrfs.SnapshotToStore(top, src, req.ReadOnly)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}

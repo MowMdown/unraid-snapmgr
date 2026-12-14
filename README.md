@@ -77,6 +77,9 @@ some other subvolume, snapmgr mounts its top level at
 `/run/snapmgr/<uuid>` and unmounts it when it stops. Subvolume paths in
 the UI and API are relative to the top level.
 
+Snapshots go to `.snapshots/<subvolume path>/<timestamp>` at the top level,
+read-only. `.snapshots` is created as a subvolume on first use.
+
 ## API
 
 All endpoints are under `/api`. A few examples:
@@ -85,7 +88,7 @@ All endpoints are under `/api`. A few examples:
 - `GET /api/btrfs/subvolumes?mount=/mnt/disk1`
 - `POST /api/btrfs/subvolumes` `{"mount","relPath"}` — create a plain subvolume
 - `DELETE /api/btrfs/subvolumes` `{"absPath"}`
-- `POST /api/btrfs/snapshots` `{"mount","sourceAbsPath","destRelPath","readOnly"}`
+- `POST /api/btrfs/snapshots` `{"mount","sourceRelPath","readOnly"}` — goes to `.snapshots/<sourceRelPath>/<timestamp>`
 - `POST /api/btrfs/rename` `{"mount","oldRelPath","newRelPath"}`
 - `POST /api/btrfs/set-default` `{"mount","id"}`
 - `GET /api/btrfs/properties?path=/mnt/disk1/data`
