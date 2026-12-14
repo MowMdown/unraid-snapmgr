@@ -167,6 +167,59 @@ function renderZfsSidebar() {
   }
 }
 
+/* ---------------- send one snapshot by hand ---------------- */
+
+// SNAP_RE matches what can be sent (as the server checks it).
+const SNAP_RE = /^(autosnap_\d{4}-\d\d-\d\d_\d\d[-:]\d\d[-:]\d\d_(frequent|hourly|daily|weekly|monthly|yearly)|manual_[A-Za-z0-9_:-]{1,100})$/;
+
+// openSendDialog: src = { kind, mount, path, dataset, snap, label }.
+async function openSendDialog(src) {
+  const dlg = document.getElementById("dlg-send");
+  const body = document.getElementById("dlg-send-body");
+  const form = dlg.querySelector("form");
+  document.getElementById("dlg-send-title").textContent = `Send ${src.snap}`;
+  body.innerHTML = "";
+  let dests = [];
+  try { dests = (await api("/api/settings")).settings.destinations || []; } catch (err) { showError(body, err); }
+  body.appendChild(el("div", { class: "hint" }, `From ${src.label}. It goes next to what schedules send there, and schedules never prune it.`));
+  const dest = el("select", {}, [
+    ...dests.map((d) => el("option", { value: d.name }, `Buddy: ${d.name} (${d.host})`)),
+    el("option", { value: "" }, "A pool or disk on this server"),
+  ]);
+  const target = el("input", { type: "text", placeholder: src.kind === "zfs"
+    ? "backup/" + src.dataset.split("/").pop() : "/mnt/disk2/backups/" + src.path.split("/").pop() });
+  const targetRow = el("div", { class: "field" }, [el("label", {}, src.kind === "zfs" ? "Target dataset" : "Target folder (on btrfs)"), target]);
+  const showTarget = () => { targetRow.style.display = dest.value ? "none" : ""; };
+  dest.onchange = showTarget;
+  body.appendChild(el("div", { class: "field" }, [el("label", {}, "Send to"), dest]));
+  body.appendChild(targetRow);
+  const output = el("pre", { class: "log" });
+  output.style.display = "none";
+  body.appendChild(output);
+  showTarget();
+
+  const request = (dryRun) => ({ kind: src.kind, mount: src.mount || "", path: src.path || "", dataset: src.dataset || "",
+    snap: src.snap, dest: dest.value, target: dest.value ? "" : target.value.trim(), dryRun });
+  document.getElementById("dlg-send-dry").onclick = async () => {
+    output.style.display = "";
+    output.textContent = "Checking\u2026";
+    try { output.textContent = (await api("/api/send", { method: "POST", body: JSON.stringify(request(true)) })).output || "(no output)"; }
+    catch (err) { output.textContent = String(err.message || err); }
+  };
+  const close = () => { dlg.close(); form.removeEventListener("submit", onSubmit); };
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/send", { method: "POST", body: JSON.stringify(request(false)) });
+      close();
+      alert("Sending. Watch the log in the Schedules tab.");
+    } catch (err) { showError(body, err); }
+  };
+  form.addEventListener("submit", onSubmit);
+  dlg.querySelector("[data-close]").onclick = close;
+  dlg.showModal();
+}
+
 /* ---------------- buddies: what they store for us ---------------- */
 
 let selectedBuddy = "";
@@ -247,13 +300,13 @@ function renderBuddyInventory(d, dests, inv) {
   };
   // autosnap_2026-12-14_14-42-12_daily -> "2026-12-14 14:42:12"
   const when = (snap) => {
-    const m = snap.match(/^autosnap_(\d{4}-\d\d-\d\d)_(\d\d)[-:](\d\d)[-:](\d\d)_/);
+    const m = snap.match(/^(?:autosnap|manual)_(\d{4}-\d\d-\d\d)_(\d\d)[-:](\d\d)[-:](\d\d)/);
     return m ? `${m[1]} ${m[2]}:${m[3]}:${m[4]}` : "";
   };
   const walk = (node, depth, parent) => {
     for (const child of node.children) {
       const it = child.item;
-      const snaps = it ? [...it.snaps].sort((a, b) => b.name.localeCompare(a.name)) : [];
+      const snaps = it ? [...it.snaps].sort((a, b) => when(b.name).localeCompare(when(a.name)) || b.name.localeCompare(a.name)) : [];
       const key = "n:" + child.path;
       const defOpen = !it; // folders open, backups closed
       const isOpen = open.get(key, defOpen);
@@ -375,6 +428,18 @@ function setTreeOpen(tr, open) {
   vis(tr);
 }
 
+// sendButtonBtrfs: "Send to..." for our own snapshots in .snapshots/<path>/<snap>.
+function sendButtonBtrfs(fs, sv) {
+  if (!sv.isSnapshot || sv.received || !sv.path.startsWith(".snapshots/")) return null;
+  const parts = sv.path.split("/");
+  const snap = parts.pop();
+  const path = parts.slice(1).join("/");
+  if (!path) return null;
+  const ok = SNAP_RE.test(snap);
+  return el("button", { class: "btn small", disabled: ok ? null : "", title: ok ? "" : "Only autosnap_ and manual_ snapshots can be sent",
+    onclick: () => openSendDialog({ kind: "btrfs", mount: fs.mountpoint, path, snap, label: `${fs.mountpoint} : /${path}` }) }, "Send to\u2026");
+}
+
 function renderBtrfsSubvolumes(fs, subs) {
   content.innerHTML = "";
   const toolbar = el("div", { class: "toolbar" }, [
@@ -405,6 +470,7 @@ function renderBtrfsSubvolumes(fs, subs) {
 
   const svActions = (sv) => el("div", { class: "row-actions" }, [
     sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small primary", onclick: () => quickBtrfsSnapshot(fs, sv) }, "Snapshot"),
+    sendButtonBtrfs(fs, sv),
     el("button", { class: "btn small", onclick: () => openPropertiesDialog({ kind: "btrfs", target: sv.absPath, label: "/" + sv.path }) }, "Properties"),
     sv.isSnapshot || sv.path === ".snapshots" ? null : el("button", { class: "btn small", onclick: async () => {
       if (!confirm(`Set /${sv.path} (id ${sv.id}) as the default subvolume for ${fs.mountpoint}?`)) return;
@@ -583,6 +649,9 @@ function renderZfsDatasets(pool) {
   ]);
 
   const snapActions = (ds, sn) => el("div", { class: "row-actions" }, [
+    el("button", { class: "btn small", disabled: SNAP_RE.test(sn.snap) ? null : "",
+      title: SNAP_RE.test(sn.snap) ? "" : "Only autosnap_ and manual_ snapshots can be sent (rename it first)",
+      onclick: () => openSendDialog({ kind: "zfs", dataset: ds.name, snap: sn.snap, label: ds.name }) }, "Send to\u2026"),
     el("button", { class: "btn small", onclick: () => openRenameDialog({
       kind: "zfs-snapshot", label: sn.name, oldValue: sn.snap,
       onConfirm: async (newSnapName) => {
@@ -981,6 +1050,13 @@ async function renderJobs() {
           const others = jobs.filter((x) => jobKey(x) !== jobKey(j));
           await save([...others, updated]);
         }) }, job ? "Edit" : "Set up"),
+        job ? el("button", { class: "btn small", title: "Run this job now (even if it's off)", onclick: async () => {
+          const name = j.kind === "zfs" ? `zfs:${j.dataset}` : `btrfs:${j.mount.replace(/\/$/, "")}/${j.path}`;
+          try {
+            await api("/api/autosnap/run", { method: "POST", body: JSON.stringify({ dryRun: false, job: name }) });
+            output.textContent = `Started ${name}. Refresh the log below in a moment.`;
+          } catch (err) { showError(content, err); }
+        } }, "Run now") : null,
         job ? el("button", { class: "btn small danger", onclick: async () => {
           if (!confirm(`Remove the schedule for ${jobKey(j)}? Existing snapshots stay.`)) return;
           try { await save(jobs.filter((x) => jobKey(x) !== jobKey(j))); } catch (err) { showError(content, err); }

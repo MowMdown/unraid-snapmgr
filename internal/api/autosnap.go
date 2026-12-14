@@ -150,7 +150,8 @@ func handleAutosnapTargets(w http.ResponseWriter, r *http.Request) {
 }
 
 type autosnapRunRequest struct {
-	DryRun bool `json:"dryRun"`
+	DryRun bool   `json:"dryRun"`
+	Job    string `json:"job"` // run just this one (Job.Name()); empty = all
 }
 
 // handleAutosnapRun runs `snapmgr autosnap` as a child process: a dry run
@@ -166,15 +167,19 @@ func handleAutosnapRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	args := []string{"autosnap"}
+	if req.Job != "" {
+		args = append(args, "--job", req.Job)
+	}
 	if req.DryRun {
 		var out bytes.Buffer
-		cmd := exec.Command(self, "autosnap", "--dry-run")
+		cmd := exec.Command(self, append(args, "--dry-run")...)
 		cmd.Stdout, cmd.Stderr = &out, &out
 		_ = cmd.Run()
 		writeJSON(w, http.StatusOK, map[string]string{"output": out.String()})
 		return
 	}
-	cmd := exec.Command(self, "autosnap")
+	cmd := exec.Command(self, args...)
 	if err := cmd.Start(); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -360,4 +365,64 @@ func handleBuddyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+type sendRequest struct {
+	Kind    string `json:"kind"`
+	Mount   string `json:"mount"`
+	Path    string `json:"path"`
+	Dataset string `json:"dataset"`
+	Snap    string `json:"snap"`
+	Dest    string `json:"dest"`   // buddy name, or
+	Target  string `json:"target"` // a local dataset / btrfs folder
+	DryRun  bool   `json:"dryRun"`
+}
+
+// handleSend sends one snapshot by hand, as `snapmgr autosnap --send`
+// (logged with the scheduled runs). A dry run returns what it would do.
+func handleSend(w http.ResponseWriter, r *http.Request) {
+	var req sendRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if !buddy.SnapNameRe.MatchString(req.Snap) {
+		writeError(w, http.StatusBadRequest, errors.New("only autosnap_ and manual_ snapshots can be sent; rename it to manual_<something> first"))
+		return
+	}
+	if (req.Dest == "") == (req.Target == "") {
+		writeError(w, http.StatusBadRequest, errors.New("pick a buddy or a local target"))
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	args := []string{"autosnap", "--send", req.Snap, "--kind", req.Kind}
+	if req.Kind == "zfs" {
+		args = append(args, "--dataset", req.Dataset)
+	} else {
+		args = append(args, "--mount", req.Mount, "--path", req.Path)
+	}
+	if req.Dest != "" {
+		args = append(args, "--to", req.Dest)
+	} else {
+		args = append(args, "--target", req.Target)
+	}
+	if req.DryRun {
+		var out bytes.Buffer
+		cmd := exec.Command(self, append(args, "--dry-run")...)
+		cmd.Stdout, cmd.Stderr = &out, &out
+		_ = cmd.Run()
+		writeJSON(w, http.StatusOK, map[string]string{"output": out.String()})
+		return
+	}
+	cmd := exec.Command(self, args...)
+	if err := cmd.Start(); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	go func() { _ = cmd.Wait() }()
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
 }

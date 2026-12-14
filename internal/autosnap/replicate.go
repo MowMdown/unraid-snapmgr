@@ -147,6 +147,10 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 			if err != nil {
 				return base, err
 			}
+			allSnaps, err := zfsSnapsByTxg(ds)
+			if err != nil {
+				return base, err
+			}
 			enc, _ := run("zfs", "get", "-H", "-o", "value", "encryption", ds)
 			encrypted := strings.TrimSpace(enc) != "off" && strings.TrimSpace(enc) != ""
 			var b string
@@ -176,7 +180,7 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 					args = append(args, "-I", ds+"@"+parent)
 				}
 				return exec.Command("zfs", append(args, ds+"@"+snap)...)
-			}, true)
+			}, true, allSnaps)
 			if ds == j.Dataset {
 				base = b
 			}
@@ -207,7 +211,7 @@ func replicate(j Job, s buddy.Settings, opt Options) (string, error) {
 			return exec.Command("btrfs", "send", filepath.Join(dir, snap))
 		}
 		return exec.Command("btrfs", "send", "-p", filepath.Join(dir, parent), filepath.Join(dir, snap))
-	}, false)
+	}, false, nil)
 }
 
 // rsyncAll copies the newest source snapshot to the buddy (if it doesn't
@@ -282,7 +286,11 @@ func pruneTarget(j Job, t target, protect string, opt Options) {
 // sendAll brings target up to date with src (oldest first) and prunes it
 // if asked. zfs sends everything since the base in one -I stream
 // (oneStream); btrfs sends each snapshot on its own.
-func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent string) *exec.Cmd, oneStream bool) (string, error) {
+//
+// allSrc (zfs only) is every source snapshot oldest first, any name: a
+// manual_ one sent by hand may be the newest both sides have, and the
+// next stream must start there, or zfs would roll it back.
+func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent string) *exec.Cmd, oneStream bool, allSrc []string) (string, error) {
 	if len(src) == 0 {
 		return "", nil
 	}
@@ -292,6 +300,11 @@ func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent st
 	}
 	dst := parseSnaps(dstNames)
 	common := newestCommon(src, dst)
+	if allSrc != nil {
+		if any := zfsNewestCommon(allSrc, dstNames); any != "" {
+			common = any
+		}
+	}
 	if common == "" && (len(dst) > 0 || (exists && oneStream)) {
 		return "", fmt.Errorf("%s already has data but no snapshot in common with the source; not overwriting it", t.label())
 	}
@@ -317,8 +330,10 @@ func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent st
 		}
 	case oneStream:
 		// zfs can only add snapshots after the newest common one.
-		if newest.Name != common {
-			todo = append(todo, step{newest, common})
+		if allSrc == nil || indexOf(allSrc, newest.Name) > indexOf(allSrc, common) {
+			if newest.Name != common {
+				todo = append(todo, step{newest, common})
+			}
 		}
 	default:
 		// btrfs: every missing one in time order, each from the one

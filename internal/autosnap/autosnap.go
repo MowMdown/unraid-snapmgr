@@ -383,11 +383,19 @@ func runJob(j Job, s buddy.Settings, opt Options) error {
 
 // Main is `snapmgr autosnap [--dry-run]`, run from cron. It logs to
 // logFile and holds a lock so runs never overlap.
+// Main runs `snapmgr autosnap [--dry-run] [--job NAME]`, or sends one
+// snapshot by hand: `snapmgr autosnap --send SNAP --kind K (--mount M
+// --path P | --dataset D) (--to BUDDY | --target T)`.
 func Main(args []string, jobsFile, settingsFile, logFile string) int {
 	opt := Options{Now: time.Now()}
-	for _, a := range args {
-		if a == "-n" || a == "--dry-run" {
+	flags := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-n" || a == "--dry-run":
 			opt.DryRun = true
+		case strings.HasPrefix(a, "--") && i+1 < len(args):
+			flags[a[2:]] = args[i+1]
+			i++
 		}
 	}
 	if logFile != "" && !opt.DryRun {
@@ -423,6 +431,31 @@ func Main(args []string, jobsFile, settingsFile, logFile string) int {
 		if err := buddy.SyncAuthorizedKeys(s); err != nil {
 			log.Printf("authorized_keys: %v", err)
 		}
+	}
+	if snap := flags["send"]; snap != "" {
+		j := Job{Kind: flags["kind"], Mount: flags["mount"], Path: flags["path"], Dataset: flags["dataset"],
+			Replicate: Replication{Enabled: true, Dest: flags["to"], Target: flags["target"]}}
+		if err := SendOne(j, snap, s, opt); err != nil {
+			log.Printf("%s: ERROR sending %s: %v", j.Name(), snap, err)
+			return 1
+		}
+		log.Printf("%s: sent %s", j.Name(), snap)
+		return 0
+	}
+	if name := flags["job"]; name != "" {
+		// Run now for one job: it runs even if switched off.
+		var one []Job
+		for _, j := range cfg.Jobs {
+			if j.Name() == name {
+				j.Enabled = true
+				one = append(one, j)
+			}
+		}
+		if len(one) == 0 {
+			log.Printf("no job %s", name)
+			return 1
+		}
+		cfg.Jobs = one
 	}
 	if err := Run(cfg, s, opt); err != nil {
 		log.Print(err)

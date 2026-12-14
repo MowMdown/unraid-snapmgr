@@ -32,9 +32,12 @@ import (
 // <store> is where it lands on this server: "zfs" (dataset), "btrfs"
 // (folder on btrfs) or "folder" (any filesystem, hardlink copies). <name>
 // is the sender's RemoteName for a source; everything for buddy B lives
-// under B's own location/<name>. Only autosnap_* snapshots can be made or removed.
+// under B's own location/<name>. Only autosnap_ and manual_ snapshots can be made or removed.
 
-var autosnapRe = regexp.MustCompile(`^autosnap_\d{4}-\d\d-\d\d_\d\d[-:]\d\d[-:]\d\d_(frequent|hourly|daily|weekly|monthly|yearly)$`)
+// SnapNameRe is what can be sent to a buddy: scheduled autosnap_ ones
+// and manual_ ones (sent by hand, never pruned by schedules). No dots, so
+// a name can't end in .incomplete.
+var SnapNameRe = regexp.MustCompile(`^(autosnap_\d{4}-\d\d-\d\d_\d\d[-:]\d\d[-:]\d\d_(frequent|hourly|daily|weekly|monthly|yearly)|manual_[A-Za-z0-9_:-]{1,100})$`)
 
 const incomplete = ".incomplete"
 
@@ -145,7 +148,7 @@ func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer
 		return fmt.Errorf("bad name %q", rname)
 	}
 	snapArg := func(i int) (string, error) {
-		if len(args) <= i || !autosnapRe.MatchString(args[i]) {
+		if len(args) <= i || !SnapNameRe.MatchString(args[i]) {
 			return "", errors.New("bad or missing snapshot name")
 		}
 		return args[i], nil
@@ -274,7 +277,7 @@ var rsyncLongOK = map[string]bool{
 	"--delete": true, "--delete-during": true, "--delete-delay": true, "--numeric-ids": true,
 	"--partial": true, "--inplace": true, "--no-whole-file": true,
 }
-var linkDestRe = regexp.MustCompile(`^--link-dest=\.\./(autosnap_[0-9a-z_:-]+)$`)
+var linkDestRe = regexp.MustCompile(`^--link-dest=\.\./((?:autosnap|manual)_[0-9A-Za-z_:-]+)$`)
 
 // serveRsync runs `rsync --server` into the buddy's area after checking
 // it's a plain receive with known options, into a path we choose.
@@ -284,7 +287,7 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 	}
 	// Last arg: snapmgr/<store>/<name>/<snap>
 	p := strings.Split(args[len(args)-1], "/")
-	if len(p) < 4 || p[0] != "snapmgr" || !autosnapRe.MatchString(p[len(p)-1]) {
+	if len(p) < 4 || p[0] != "snapmgr" || !SnapNameRe.MatchString(p[len(p)-1]) {
 		return errors.New("bad rsync destination")
 	}
 	rname := strings.Join(p[2:len(p)-1], "/")
@@ -303,7 +306,7 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 			return errors.New("only rsync receives are allowed")
 		case rsyncShortRe.MatchString(o), rsyncLongOK[o]:
 		case linkDestRe.MatchString(o) && hardlinks:
-			if !autosnapRe.MatchString(linkDestRe.FindStringSubmatch(o)[1]) {
+			if !SnapNameRe.MatchString(linkDestRe.FindStringSubmatch(o)[1]) {
 				return errors.New("bad --link-dest")
 			}
 		default:
@@ -625,7 +628,7 @@ func listDirs(dir string) ([]string, error) {
 	for _, e := range entries {
 		n := e.Name()
 		// Only snapshots: nested sources (recon/test/sub) live here too.
-		if e.IsDir() && autosnapRe.MatchString(n) {
+		if e.IsDir() && SnapNameRe.MatchString(n) {
 			out = append(out, n)
 		}
 	}
@@ -676,7 +679,7 @@ func inventory(b Buddy) (Inventory, error) {
 				continue
 			}
 			ds, snap, ok := strings.Cut(f[0], "@")
-			if !ok || !strings.HasPrefix(ds, base+"/") || !autosnapRe.MatchString(snap) {
+			if !ok || !strings.HasPrefix(ds, base+"/") || !SnapNameRe.MatchString(snap) {
 				continue
 			}
 			used, _ := strconv.ParseUint(f[1], 10, 64)
@@ -695,7 +698,7 @@ func inventory(b Buddy) (Inventory, error) {
 					continue
 				}
 				switch {
-				case autosnapRe.MatchString(n):
+				case SnapNameRe.MatchString(n):
 					if rel != "" {
 						add(rel, InventorySnap{Name: n})
 					}
@@ -755,7 +758,7 @@ func (b btrfsSpace) forget(name string) error {
 		n := e.Name()
 		p := filepath.Join(dir, n)
 		switch {
-		case autosnapRe.MatchString(n), n == liveDir:
+		case SnapNameRe.MatchString(n), n == liveDir:
 			if _, err := run(nil, "btrfs", "subvolume", "delete", p); err != nil {
 				return err
 			}
@@ -779,7 +782,7 @@ func (f folderSpace) forget(name string) error {
 	}
 	for _, e := range entries {
 		n := e.Name()
-		if autosnapRe.MatchString(n) || strings.HasSuffix(n, incomplete) {
+		if SnapNameRe.MatchString(n) || strings.HasSuffix(n, incomplete) {
 			if _, err := run(nil, "rm", "-rf", "--one-file-system", filepath.Join(dir, n)); err != nil {
 				return err
 			}
