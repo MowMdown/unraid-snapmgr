@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14s">
-<!ENTITY md5       "e3a74123e212f974bca5540563bf31ce">
+<!ENTITY version   "2026.12.14t">
+<!ENTITY md5       "20faf023879593038165e4317a9bee0d">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,7 +13,9 @@
 
 <CHANGES>
 ###&version;
-- Web UI behind the Unraid login
+- Unraid page: no snapmgr header, no Open in a new tab link
+- New installs: default cfg without SERVICE
+- Web UI always runs with the array (no Enable setting)
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
@@ -35,7 +37,7 @@ chmod +x &emhttp;/snapmgr &emhttp;/scripts/* &emhttp;/event/*
 find /boot/config/plugins/&name; -name '&name;-*.tgz' ! -name '&name;-&version;.tgz' -delete
 
 if [ ! -f /boot/config/plugins/&name;/&name;.cfg ]; then
-  printf 'SERVICE="disable"\nPORT="7890"\n' > /boot/config/plugins/&name;/&name;.cfg
+  printf 'PORT="7890"\nLAN="no"\n' > /boot/config/plugins/&name;/&name;.cfg
 fi
 
 # Scheduled snapshots: every 15 minutes, also when the web UI is stopped.
