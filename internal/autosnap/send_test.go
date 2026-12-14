@@ -29,38 +29,42 @@ func names(stamp string, periods ...string) []string {
 	return out
 }
 
-func TestSendAllNewestGroup(t *testing.T) {
+func TestSendAllEverything(t *testing.T) {
 	j := Job{Kind: "btrfs", Mount: "/mnt/x", Path: "a"}
 	send := func(snap, parent string) *exec.Cmd { return nil }
-	src := parseSnaps(names("2026-12-14_14-42-12", "weekly", "frequent", "monthly", "daily", "hourly"))
-	const ts = "autosnap_2026-12-14_14-42-12_"
+	const a = "autosnap_2026-12-14_14-42-12_"
+	const b = "autosnap_2026-12-14_14-45-01_"
+	src := parseSnaps(append(names("2026-12-14_14-42-12", "weekly", "frequent", "monthly", "daily", "hourly"),
+		names("2026-12-14_14-45-01", "frequent")...))
 
-	// btrfs, first send: all five, frequent in full, the rest chained.
+	// btrfs, first send: all six, oldest in full, each from the one before.
 	f := &fakeTarget{}
+	base, err := sendAll(j, src, f, Options{}, send, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := a + "frequent<-," + a + "hourly<-" + a + "frequent," + a + "daily<-" + a + "hourly," +
+		a + "weekly<-" + a + "daily," + a + "monthly<-" + a + "weekly," + b + "frequent<-" + a + "monthly"
+	if strings.Join(f.got, ",") != want || base != b+"frequent" {
+		t.Errorf("btrfs first send:\n got %v (base %s)\nwant %v", f.got, base, want)
+	}
+
+	// btrfs, buddy has only the newest (today's case): the five older
+	// ones are filled in, the first from the newest.
+	f = &fakeTarget{have: []string{b + "frequent"}}
 	if _, err := sendAll(j, src, f, Options{}, send, false); err != nil {
 		t.Fatal(err)
 	}
-	want := ts + "frequent<-," + ts + "hourly<-" + ts + "frequent," + ts + "daily<-" + ts + "hourly," +
-		ts + "weekly<-" + ts + "daily," + ts + "monthly<-" + ts + "weekly"
-	if strings.Join(f.got, ",") != want {
-		t.Errorf("btrfs first send:\n got %v\nwant %v", f.got, want)
+	if len(f.got) != 5 || f.got[0] != a+"frequent<-"+b+"frequent" {
+		t.Errorf("btrfs fill-in: %v", f.got)
 	}
 
-	// btrfs, only weekly there (as from an older version): the other four follow.
-	f = &fakeTarget{have: []string{ts + "weekly"}}
-	if _, err := sendAll(j, src, f, Options{}, send, false); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.got) != 4 {
-		t.Errorf("btrfs catch-up sent %v, want the other 4", f.got)
-	}
-
-	// zfs, first send: frequent in full, then -I to monthly (covers the rest).
+	// zfs, first send: oldest in full, then -I to the newest.
 	f = &fakeTarget{}
 	if _, err := sendAll(Job{Kind: "zfs", Dataset: "p/a"}, src, f, Options{}, send, true); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(f.got, ",") != ts+"frequent<-,"+ts+"monthly<-"+ts+"frequent" {
+	if strings.Join(f.got, ",") != a+"frequent<-,"+b+"frequent<-"+a+"frequent" {
 		t.Errorf("zfs first send: %v", f.got)
 	}
 }

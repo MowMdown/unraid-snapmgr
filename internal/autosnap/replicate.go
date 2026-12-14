@@ -227,26 +227,35 @@ func rsyncAll(j Job, src []Snap, t buddyTarget, opt Options, path func(snap stri
 		have[d.Name] = true
 	}
 	newest := src[len(src)-1]
-	if !have[newest.Name] {
+	// Every point in time newer than the target's newest copy, oldest
+	// first; snapshots taken together (frequent, hourly, ...) share one copy.
+	prev := ""
+	var after time.Time
+	if len(dst) > 0 {
+		prev = dst[len(dst)-1].Name
+		after = dst[len(dst)-1].Time
+	}
+	for i := 0; i < len(src); {
+		k := i
 		var names []string
-		for _, s := range src {
-			if s.Time.Equal(newest.Time) && !have[s.Name] {
-				names = append(names, s.Name)
+		for ; k < len(src) && src[k].Time.Equal(src[i].Time); k++ {
+			if !have[src[k].Name] {
+				names = append(names, src[k].Name)
 			}
 		}
-		prev := ""
-		if len(dst) > 0 {
-			prev = dst[len(dst)-1].Name
-		}
-		log.Printf("%s: rsync %s -> %s (%s)", j.Name(), names[0], t.label(), t.mode)
-		if !opt.DryRun {
-			if err := t.c.Rsync(t.mode.Store, t.name, names[0], prev, path(names[0]), exclude); err != nil {
-				return err
+		if len(names) > 0 && (prev == "" || src[i].Time.After(after)) {
+			log.Printf("%s: rsync %s -> %s (%s)", j.Name(), strings.Join(names, ", "), t.label(), t.mode)
+			if !opt.DryRun {
+				if err := t.c.Rsync(t.mode.Store, t.name, names[0], prev, path(names[0]), exclude); err != nil {
+					return err
+				}
+				if err := t.c.Commit(t.mode.Store, t.name, names...); err != nil {
+					return err
+				}
 			}
-			if err := t.c.Commit(t.mode.Store, t.name, names...); err != nil {
-				return err
-			}
+			prev, after = names[0], src[i].Time
 		}
+		i = k
 	}
 	pruneTarget(j, t, newest.Name, opt)
 	return nil
@@ -287,70 +296,65 @@ func sendAll(j Job, src []Snap, t target, opt Options, send func(snap, parent st
 		return "", fmt.Errorf("%s already has data but no snapshot in common with the source; not overwriting it", t.label())
 	}
 
-	// A run takes several snapshots at once (frequent, hourly, ...); they
-	// all count as newest and all go over.
+	// Everything the schedule keeps goes over, not just the newest.
 	have := map[string]bool{}
 	for _, d := range dst {
 		have[d.Name] = true
 	}
 	newest := src[len(src)-1]
-	var todo []Snap
+	type step struct {
+		snap   Snap
+		parent string
+	}
+	var todo []step
 	switch {
-	case common == "" && oneStream:
-		// zfs: the first of the newest group in full, then -I to the last
-		// of it brings the rest.
-		for _, s := range src {
-			if s.Time.Equal(newest.Time) {
-				todo = append(todo, s)
+	case oneStream && common == "":
+		// zfs, first time: the oldest in full, then -I to the newest
+		// brings everything between.
+		todo = append(todo, step{src[0], ""})
+		if len(src) > 1 {
+			todo = append(todo, step{newest, src[0].Name})
+		}
+	case oneStream:
+		// zfs can only add snapshots after the newest common one.
+		if newest.Name != common {
+			todo = append(todo, step{newest, common})
+		}
+	default:
+		// btrfs: every missing one in time order, each from the one
+		// before it (or, before the first common one, from that).
+		parent := ""
+		for _, sn := range src {
+			if have[sn.Name] {
+				parent = sn.Name
 				break
 			}
 		}
-		if todo[0].Name != newest.Name {
-			todo = append(todo, newest)
-		}
-	case common == "":
-		// btrfs: the newest group, the first in full, the rest from it.
-		for _, s := range src {
-			if s.Time.Equal(newest.Time) {
-				todo = append(todo, s)
+		for _, sn := range src {
+			if have[sn.Name] {
+				parent = sn.Name
+				continue
 			}
-		}
-	case oneStream:
-		if newest.Name != common {
-			todo = []Snap{newest} // -I common..newest covers everything between
-		}
-	default:
-		// btrfs: everything not there yet from the common one's time on.
-		var ct time.Time
-		for _, s := range src {
-			if s.Name == common {
-				ct = s.Time
-			}
-		}
-		for _, s := range src {
-			if !s.Time.Before(ct) && !have[s.Name] {
-				todo = append(todo, s)
-			}
+			todo = append(todo, step{sn, parent})
+			parent = sn.Name
 		}
 	}
 
-	parent := common
-	for _, s := range todo {
+	for _, st := range todo {
 		how := "full"
-		if parent != "" {
-			how = "from " + parent
+		if st.parent != "" {
+			how = "from " + st.parent
 		}
-		log.Printf("%s: send %s (%s) -> %s", j.Name(), s.Name, how, t.label())
+		log.Printf("%s: send %s (%s) -> %s", j.Name(), st.snap.Name, how, t.label())
 		if !opt.DryRun {
-			if err := t.receive(send(s.Name, parent), s.Name, parent); err != nil {
-				return parent, err
+			if err := t.receive(send(st.snap.Name, st.parent), st.snap.Name, st.parent); err != nil {
+				return common, err
 			}
 		}
-		parent = s.Name
 	}
-
-	pruneTarget(j, t, parent, opt)
-	return parent, nil
+	// Both sides now have the newest: the base for next time.
+	pruneTarget(j, t, newest.Name, opt)
+	return newest.Name, nil
 }
 
 // newestCommon is the newest of src also in dst ("" if none).
