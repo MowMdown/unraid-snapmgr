@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -202,5 +203,38 @@ func TestInventoryFolders(t *testing.T) {
 		if got[k] != v {
 			t.Errorf("%s: %d snaps, want %d (%+v)", k, got[k], v, inv)
 		}
+	}
+}
+
+func TestForgetFolder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses GNU rm --one-file-system")
+	}
+	base := t.TempDir()
+	const a = "autosnap_2026-12-14_14-42-12_daily"
+	for _, p := range []string{"recon/test/" + a + "/f", "recon/test/" + a + ".incomplete", "recon/test/sub/" + a, "recon/other/" + a} {
+		if err := os.MkdirAll(filepath.Join(base, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sp := folderSpace{base: base}
+	// The nested backup goes; its empty parent folder too, but not recon/test (still has data).
+	if err := sp.forget("recon/test/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "recon/test/sub")); !os.IsNotExist(err) {
+		t.Error("recon/test/sub still there")
+	}
+	if err := sp.forget("recon/test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "recon/test")); !os.IsNotExist(err) {
+		t.Error("recon/test still there")
+	}
+	if _, err := os.Stat(filepath.Join(base, "recon/other", a)); err != nil {
+		t.Error("recon/other was touched")
+	}
+	if err := sp.forget("never/was"); err != nil {
+		t.Errorf("forget of a missing backup: %v", err)
 	}
 }

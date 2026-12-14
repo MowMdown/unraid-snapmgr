@@ -168,6 +168,11 @@ func (c Client) Destroy(kind, name, snap string) error {
 	return c.call(nil, "destroy", kind, name, snap)
 }
 
+// Forget deletes one whole backup there (snapshots and copy).
+func (c Client) Forget(store, name string) error {
+	return c.call(nil, "forget", store, name)
+}
+
 // RecvCmd is the ssh command that receives one snapshot stream (pipe a
 // send into its stdin).
 func (c Client) RecvCmd(kind, name, snap, base string) *exec.Cmd {

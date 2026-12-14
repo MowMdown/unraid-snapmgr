@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -319,4 +320,44 @@ func handleBuddyInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, inv)
+}
+
+type buddyDeleteRequest struct {
+	Dest  string `json:"dest"`
+	Store string `json:"store"`
+	Name  string `json:"name"`
+	Snap  string `json:"snap"` // empty = the whole backup
+}
+
+// handleBuddyDelete removes one snapshot, or a whole backup, at a buddy.
+func handleBuddyDelete(w http.ResponseWriter, r *http.Request) {
+	var req buddyDeleteRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s, err := buddy.Load(SettingsFile())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	d, ok := s.Destination(req.Dest)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("no such destination"))
+		return
+	}
+	c := buddy.Client{Dest: d}
+	if req.Snap != "" {
+		err = c.Destroy(req.Store, req.Name, req.Snap)
+	} else {
+		err = c.Forget(req.Store, req.Name)
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown request") || strings.HasSuffix(err.Error(), "bad request") {
+			err = fmt.Errorf("%s runs an older snapmgr that can't do this; update it there", d.Name)
+		}
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

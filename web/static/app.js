@@ -236,6 +236,15 @@ function renderBuddyInventory(d, dests, inv) {
 
   const open = treeState("buddy:" + d.name);
   const tbody = el("tbody");
+  const remove = async (name, snap) => {
+    const what = snap ? `snapshot ${snap} of ${name}` : `the whole backup ${name} (all its snapshots)`;
+    if (!confirm(`Delete ${what} on ${d.name}? This can't be undone.\n\n` +
+      "If a schedule still sends it here, it comes back on the next run.")) return;
+    try {
+      await api("/api/buddies/delete", { method: "POST", body: JSON.stringify({ dest: d.name, store: inv.store, name, snap: snap || "" }) });
+      selectBuddy(d, dests);
+    } catch (err) { showError(content, err); }
+  };
   // autosnap_2026-12-14_14-42-12_daily -> "2026-12-14 14:42:12"
   const when = (snap) => {
     const m = snap.match(/^autosnap_(\d{4}-\d\d-\d\d)_(\d\d)[-:](\d\d)[-:](\d\d)_/);
@@ -255,6 +264,7 @@ function renderBuddyInventory(d, dests, inv) {
         expandable: child.children.length > 0 || snaps.length > 0, isOpen,
         onToggle: (row) => { open.flip(key, defOpen); setTreeOpen(row, !row._open); count.hidden = row._open; },
         cells: [it ? el("span", { class: "badge" }, "backup") : el("span", { class: "badge ro" }, "folder"), "", ""],
+        actions: it ? el("div", { class: "row-actions" }, el("button", { class: "btn small danger", onclick: () => remove(child.path) }, "Delete backup")) : null,
       });
       tbody.appendChild(tr);
       walk(child, depth + 1, tr);
@@ -262,6 +272,7 @@ function renderBuddyInventory(d, dests, inv) {
         tbody.appendChild(treeRow({
           parent: tr, depth: depth + 1, name: sn.name, title: `${child.path}/${sn.name}`,
           cells: [el("span", { class: "badge snapshot" }, "snapshot"), sn.used ? formatBytes(sn.used) : "\u2013", when(sn.name)],
+          actions: el("div", { class: "row-actions" }, el("button", { class: "btn small danger", onclick: () => remove(child.path, sn.name) }, "Delete")),
         }));
       }
     }

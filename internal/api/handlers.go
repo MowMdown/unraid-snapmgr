@@ -56,6 +56,7 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("PUT /api/settings", handleSaveSettings)
 	mux.HandleFunc("POST /api/settings/test-destination", handleTestDestination)
 	mux.HandleFunc("GET /api/buddies/inventory", handleBuddyInventory)
+	mux.HandleFunc("POST /api/buddies/delete", handleBuddyDelete)
 	mux.HandleFunc("GET /api/zfs/pool-properties", handleZfsGetPoolProperties)
 	mux.HandleFunc("POST /api/zfs/pool-properties", handleZfsSetPoolProperty)
 

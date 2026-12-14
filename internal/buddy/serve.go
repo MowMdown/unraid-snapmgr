@@ -25,6 +25,7 @@ import (
 //	snapmgr destroy <store> <name> <snap>
 //	rsync --server … . snapmgr/<store>/<name>/<snap>     file-level copy
 //	snapmgr inventory                                    everything stored for you
+//	snapmgr forget  <store> <name>                       delete one whole backup
 //
 // <name> is a path like "recon/test" or "cache/appdata", see RemoteName.
 //
@@ -198,6 +199,8 @@ func serve(settingsFile, name, request string, stdin io.Reader, stdout io.Writer
 			return err
 		}
 		return sp.destroy(rname, snap)
+	case "forget":
+		return sp.forget(rname)
 	}
 	return fmt.Errorf("unknown request %q", verb)
 }
@@ -330,6 +333,7 @@ type space interface {
 	rsyncDest(name, snap string) (string, error) // where an rsync copy goes
 	commit(name string, snaps []string) error    // turn the rsync copy into snapshots
 	destroy(name, snap string) error
+	forget(name string) error // remove the whole backup (not nested ones)
 }
 
 // nativeSpace also takes zfs/btrfs send streams.
@@ -704,4 +708,94 @@ func inventory(b Buddy) (Inventory, error) {
 		walk(base, "", 0)
 	}
 	return inv, nil
+}
+
+// ---- forget: remove one whole backup ----
+
+func (z zfsSpace) forget(name string) error {
+	ds := z.base + "/" + name
+	out, err := run(nil, "zfs", "list", "-H", "-o", "name", "-d", "1", "-t", "filesystem,volume", ds)
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return nil
+		}
+		return err
+	}
+	if kids := strings.Fields(out); len(kids) > 1 {
+		return fmt.Errorf("%s has backups inside it (%s); forget those first", name, strings.TrimPrefix(kids[1], z.base+"/"))
+	}
+	if _, err := run(nil, "zfs", "destroy", "-r", ds); err != nil {
+		return err
+	}
+	// Remove the empty containers above it that we made (canmount=off,
+	// no snapshots, no other children; destroy without -r refuses those).
+	for n := name; strings.Contains(n, "/"); {
+		n = n[:strings.LastIndexByte(n, '/')]
+		parent := z.base + "/" + n
+		cm, err := run(nil, "zfs", "get", "-H", "-o", "value", "canmount", parent)
+		if err != nil || strings.TrimSpace(cm) != "off" {
+			break
+		}
+		if _, err := run(nil, "zfs", "destroy", parent); err != nil {
+			break
+		}
+	}
+	return nil
+}
+
+func (b btrfsSpace) forget(name string) error {
+	dir := filepath.Join(b.base, name)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		n := e.Name()
+		p := filepath.Join(dir, n)
+		switch {
+		case autosnapRe.MatchString(n), n == liveDir:
+			if _, err := run(nil, "btrfs", "subvolume", "delete", p); err != nil {
+				return err
+			}
+		case strings.HasSuffix(n, incomplete):
+			if _, err := run(nil, "rm", "-rf", "--one-file-system", p); err != nil {
+				return err
+			}
+		}
+	}
+	removeEmptyUp(b.base, dir)
+	return nil
+}
+
+func (f folderSpace) forget(name string) error {
+	dir := filepath.Join(f.base, name)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if autosnapRe.MatchString(n) || strings.HasSuffix(n, incomplete) {
+			if _, err := run(nil, "rm", "-rf", "--one-file-system", filepath.Join(dir, n)); err != nil {
+				return err
+			}
+		}
+	}
+	removeEmptyUp(f.base, dir)
+	return nil
+}
+
+// removeEmptyUp removes dir and then its parents while they're empty,
+// stopping at base (kept).
+func removeEmptyUp(base, dir string) {
+	for dir != base && strings.HasPrefix(dir, base+"/") {
+		if os.Remove(dir) != nil { // fails unless empty
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
 }
