@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14r">
-<!ENTITY md5       "0c33f08d0c9dc9d459bd744852154f9b">
+<!ENTITY version   "2026.12.14s">
+<!ENTITY md5       "e3a74123e212f974bca5540563bf31ce">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,9 +13,7 @@
 
 <CHANGES>
 ###&version;
-- Btrfs tab: no trailing / on folder names
-- Btrfs tab: list folders holding snapshots by path (recon/test/, recon/test2/)
-- Btrfs tab: folders holding only one folder show as one row (recon/test/)
+- Web UI behind the Unraid login
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
