@@ -646,7 +646,7 @@ function renderBtrfsSubvolumes(fs, subs) {
         : sv.isSnapshot ? el("span", { class: "badge snapshot", title: sv.received ? "Received from another server" : "" }, sv.received ? "received" : "snapshot")
         : el("span", { class: "badge" }, "subvolume");
       const tr = treeRow({
-        parent, depth, name: [child.name + (sv ? "" : "/"), count],
+        parent, depth, name: [child.name, count],
         title: sv ? (sv.visiblePath || "/" + sv.path) : "/" + child.path,
         expandable, isOpen, onToggle: (row) => {
           open.flip(key, defOpen);
