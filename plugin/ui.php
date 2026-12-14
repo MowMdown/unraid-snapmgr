@@ -12,7 +12,6 @@ header("Content-Security-Policy: frame-ancestors 'self'");
 header("Cache-Control: no-store");
 $v = rawurlencode(trim(@file_get_contents(__DIR__ . "/VERSION") ?: ""));
 $head = '<base href="/plugins/snapmgr/ui/">'
-      . '<style>.topbar{display:none}</style>' // Unraid's page has the title
       . '<meta name="snapmgr-proxy" content="/plugins/snapmgr/api.php">'
       . '<meta name="snapmgr-csrf" content="' . htmlspecialchars($csrf, ENT_QUOTES) . '">';
 $html = preg_replace('/<head>/i', '<head>' . $head, $html, 1);

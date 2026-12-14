@@ -4,6 +4,8 @@
 // with Unraid's csrf token; on the LAN port they go straight to snapmgr.
 const PROXY = document.querySelector('meta[name="snapmgr-proxy"]')?.content;
 const CSRF = document.querySelector('meta[name="snapmgr-csrf"]')?.content || "";
+// Inside Unraid the page already has a title: drop our header.
+if (PROXY) document.querySelector("header.topbar")?.remove();
 
 async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
@@ -102,7 +104,7 @@ const state = {
 const sidebar = document.getElementById("fs-list");
 const sidebarLabel = document.getElementById("sidebar-label");
 const content = document.getElementById("content");
-const statusEl = document.getElementById("status");
+const statusEl = document.getElementById("status") || document.createElement("div"); // gone inside Unraid
 
 /* ---------------- tabs ---------------- */
 
