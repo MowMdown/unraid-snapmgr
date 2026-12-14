@@ -1,11 +1,9 @@
 // Package btrfs wraps the `btrfs` command line tool to discover and manage
 // btrfs filesystems, subvolumes, and snapshots.
 //
-// Assumption: each btrfs filesystem is mounted at its top-level subvolume
-// (id 5) -- i.e. mounted without a `subvol=`/`subvolid=` option pointing
-// elsewhere. This is the default/common case for whole-disk btrfs mounts
-// on Unraid. Under this assumption, the "path" reported by
-// `btrfs subvolume list` is already relative to the mountpoint.
+// Every operation runs against the filesystem's top-level subvolume (id 5).
+// If the host hasn't mounted it (Unraid mounts a subvolume, not id 5),
+// snapmgr mounts it privately under diskutil.PrivateRoot -- see TopPath.
 package btrfs
 
 import (
@@ -16,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"snapmgr/internal/diskutil"
@@ -39,17 +38,12 @@ type Subvolume struct {
 	TopLevel   int    `json:"topLevel"`
 	ParentUUID string `json:"parentUuid"`
 	UUID       string `json:"uuid"`
-	Path       string `json:"path"` // relative to the filesystem's top-level subvolume (id 5), always -- see ListSubvolumes
-	AbsPath    string `json:"absPath"`   // full path on disk; empty when !Reachable
-	IsSnapshot bool   `json:"isSnapshot"`
-	// Reachable is false when this subvolume isn't nested under the
-	// mountpoint that was queried -- e.g. mountpoint is "/" (subvol=@) and
-	// this subvolume is a sibling like "@home" or "@binpkgs", which simply
-	// isn't reachable as a path under "/" at all. AbsPath is empty and no
-	// action (properties, snapshot, delete, ...) can be performed on it
-	// from this mount; mounting the filesystem's top-level subvolume (id
-	// 5) elsewhere is the only way to reach it.
-	Reachable bool `json:"reachable"`
+	Path       string `json:"path"`    // relative to the top-level subvolume (id 5)
+	AbsPath    string `json:"absPath"` // path snapmgr operates on (may be a private mount)
+	// VisiblePath is where the subvolume shows up on the host's own mounts
+	// (e.g. /mnt/cache/appdata); empty if it isn't under any of them.
+	VisiblePath string `json:"visiblePath"`
+	IsSnapshot  bool   `json:"isSnapshot"`
 }
 
 // runBtrfs executes the btrfs CLI and returns stdout, or a descriptive error
@@ -139,42 +133,90 @@ func statfs(path string) (total, used, free uint64, err error) {
 	return total, used, free, nil
 }
 
-// ListSubvolumes lists every subvolume on the filesystem mounted at
-// mountpoint, including plain subvolumes and snapshots.
-//
-// `btrfs subvolume list` always reports each subvolume's Path relative to
-// the filesystem's top-level subvolume (id 5), regardless of what's
-// actually mounted at mountpoint. If mountpoint IS the top-level subvolume,
-// Path is already what we want. But if mountpoint is itself some other
-// subvolume (e.g. "/" mounted via subvol=@ in a root-on-btrfs layout),
-// Path needs to be translated relative to that subvolume instead -- and
-// any listed subvolume that isn't nested under it (a sibling, like @home
-// or @binpkgs when mounted as subvol=@) has no real path under mountpoint
-// at all, and is marked Reachable=false rather than given a bogus AbsPath.
+var topMu sync.Mutex
+
+// TopPath returns a path where the top-level subvolume (id 5) of the btrfs
+// filesystem mounted at mountpoint is reachable. It reuses an existing
+// subvolid=5 mount, or mounts one at PrivateRoot/<uuid>.
+func TopPath(mountpoint string) (string, error) {
+	topMu.Lock()
+	defer topMu.Unlock()
+
+	all, err := diskutil.AllMounts()
+	if err != nil {
+		return "", err
+	}
+	var target diskutil.MountPoint
+	found := false
+	for _, m := range all {
+		if m.Mountpoint == mountpoint && m.FSType == "btrfs" {
+			target, found = m, true
+			break
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("%s is not a mounted btrfs filesystem", mountpoint)
+	}
+	for _, m := range all {
+		if m.FSType == "btrfs" && m.FSKey() == target.FSKey() && m.OptionValue("subvolid") == "5" {
+			return m.Mountpoint, nil
+		}
+	}
+
+	dir := filepath.Join(diskutil.PrivateRoot, strings.ReplaceAll(strings.TrimPrefix(target.FSKey(), "/"), "/", "_"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	out, err := exec.Command("mount", "-t", "btrfs", "-o", "subvolid=5", target.Device, dir).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("mount top-level subvolume of %s: %w: %s", target.Device, err, strings.TrimSpace(string(out)))
+	}
+	return dir, nil
+}
+
+// UnmountPrivate unmounts every mount snapmgr made under PrivateRoot, so
+// it never blocks Unraid from stopping the array.
+func UnmountPrivate() {
+	topMu.Lock()
+	defer topMu.Unlock()
+	all, _ := diskutil.AllMounts()
+	for _, m := range all {
+		if m.IsPrivate() {
+			if out, err := exec.Command("umount", m.Mountpoint).CombinedOutput(); err != nil {
+				fmt.Fprintf(os.Stderr, "umount %s: %v: %s\n", m.Mountpoint, err, strings.TrimSpace(string(out)))
+				continue
+			}
+			_ = os.Remove(m.Mountpoint)
+		}
+	}
+}
+
+// ListSubvolumes lists every subvolume (and snapshot) of the btrfs
+// filesystem mounted at mountpoint, however that mount was made.
 func ListSubvolumes(mountpoint string) ([]Subvolume, error) {
-	out, err := runBtrfs("subvolume", "list", "-p", "-q", "-u", mountpoint)
+	top, err := TopPath(mountpoint)
+	if err != nil {
+		return nil, err
+	}
+	// Paths from `subvolume list` are relative to id 5 when run on it.
+	out, err := runBtrfs("subvolume", "list", "-p", "-q", "-u", top)
 	if err != nil {
 		return nil, err
 	}
 
-	// mountSubvolPath is the path (relative to the top-level subvolume) of
-	// whatever subvolume is actually mounted at mountpoint. Empty string
-	// means mountpoint is the top-level subvolume itself.
-	mountSubvolPath := ""
-	var currentDevice string
-	if m, ok, _ := diskutil.FindMount(mountpoint); ok {
-		currentDevice = m.Device
-		if sv := m.OptionValue("subvol"); sv != "" {
-			mountSubvolPath = strings.Trim(sv, "/")
+	// The host's own mounts of this fs, for VisiblePath.
+	var visible []diskutil.MountPoint
+	if all, err := diskutil.AllMounts(); err == nil {
+		var key string
+		for _, m := range all {
+			if m.Mountpoint == top {
+				key = m.FSKey()
+			}
 		}
-	}
-
-	// Fetch all mounts on the system so we can cross-reference siblings
-	allMounts, _ := diskutil.AllMounts()
-	var deviceMounts []diskutil.MountPoint
-	for _, am := range allMounts {
-		if am.Device == currentDevice && am.FSType == "btrfs" {
-			deviceMounts = append(deviceMounts, am)
+		for _, m := range all {
+			if m.FSType == "btrfs" && !m.IsPrivate() && m.FSKey() == key {
+				visible = append(visible, m)
+			}
 		}
 	}
 
@@ -188,51 +230,32 @@ func ListSubvolumes(mountpoint string) ([]Subvolume, error) {
 		if err != nil {
 			continue // skip unparseable lines rather than failing the whole list
 		}
-		switch {
-			case mountSubvolPath == "":
-				// mountpoint is the top-level subvolume; every reported path
-				// resolves directly underneath it.
-				sv.AbsPath = filepath.Join(mountpoint, sv.Path)
-				sv.Reachable = true
-			case sv.Path == mountSubvolPath:
-				// This is the subvolume mounted at mountpoint itself.
-				sv.AbsPath = mountpoint
-				sv.Reachable = true
-			case strings.HasPrefix(sv.Path, mountSubvolPath+"/"):
-				// Nested under the mounted subvolume -- reachable at
-				// mountpoint plus whatever's left of the path.
-				sv.AbsPath = filepath.Join(mountpoint, strings.TrimPrefix(sv.Path, mountSubvolPath+"/"))
-				sv.Reachable = true
-			default:
-				// A sibling subvolume (or a descendant of a different
-				// sibling) -- there's no real filesystem path to it from
-				// mountpoint at all, by default.
-				sv.AbsPath = ""
-				sv.Reachable = false
-
-				// Check if this sibling subvolume (or its descendant) is explicitly mounted elsewhere
-				for _, dm := range deviceMounts {
-					dmSubvol := strings.Trim(dm.OptionValue("subvol"), "/")
-					if dmSubvol == "" {
-						continue
-					}
-
-					// Match either by strict path or by explicit subvolid
-					if sv.Path == dmSubvol || dm.OptionValue("subvolid") == strconv.Itoa(sv.ID) {
-						sv.AbsPath = dm.Mountpoint
-						sv.Reachable = true
-						break
-					} else if strings.HasPrefix(sv.Path, dmSubvol+"/") {
-						sv.AbsPath = filepath.Join(dm.Mountpoint, strings.TrimPrefix(sv.Path, dmSubvol+"/"))
-						sv.Reachable = true
-						break
-					}
-				}
-		}
+		sv.AbsPath = filepath.Join(top, sv.Path)
+		sv.VisiblePath = visiblePath(sv.Path, visible)
 		sv.IsSnapshot = sv.ParentUUID != "" && sv.ParentUUID != "-"
 		subs = append(subs, sv)
 	}
 	return subs, nil
+}
+
+// visiblePath maps a top-level-relative subvolume path onto the host's own
+// mounts, e.g. "appdata/plex" on a mount of subvol=/appdata at /mnt/cache
+// becomes /mnt/cache/plex. Empty if no host mount covers it.
+func visiblePath(svPath string, mounts []diskutil.MountPoint) string {
+	for _, m := range mounts {
+		sub := strings.Trim(m.OptionValue("subvol"), "/")
+		switch {
+		case sub == "":
+			if m.OptionValue("subvolid") == "5" || !m.HasOption("subvolid") {
+				return filepath.Join(m.Mountpoint, svPath)
+			}
+		case svPath == sub:
+			return m.Mountpoint
+		case strings.HasPrefix(svPath, sub+"/"):
+			return filepath.Join(m.Mountpoint, strings.TrimPrefix(svPath, sub+"/"))
+		}
+	}
+	return ""
 }
 
 // parseSubvolumeLine parses one line of `btrfs subvolume list -p -q -u`

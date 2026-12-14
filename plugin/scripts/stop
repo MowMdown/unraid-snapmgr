@@ -1,18 +1,20 @@
-#!/bin/sh
-
+#!/bin/bash
+# Stop snapmgr (SIGTERM lets it unmount its private btrfs mounts).
 prog="snapmgr"
-running=$(pidof $prog | wc -w)
 
-# no-op if already running
-if [ $running -ge 1 ]; then
-TIMER=0
-while `killall $prog 2>/dev/null`; do
-	sleep 1
-	TIMER=$((TIMER+1))
-	if [ $TIMER -ge 30 ]; then
-		killall -9 $prog
+if pidof "$prog" >/dev/null; then
+	killall "$prog" 2>/dev/null
+	for _ in $(seq 1 30); do
+		pidof "$prog" >/dev/null || break
 		sleep 1
-		break
-	fi
-done
+	done
+	pidof "$prog" >/dev/null && killall -9 "$prog" 2>/dev/null
 fi
+
+# Safety net: never leave a private mount holding a pool busy.
+for d in /run/snapmgr/*; do
+	[ -d "$d" ] || continue
+	mountpoint -q "$d" && umount "$d"
+	rmdir "$d" 2>/dev/null
+done
+exit 0

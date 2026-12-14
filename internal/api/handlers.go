@@ -141,7 +141,12 @@ func handleBtrfsCreateSubvolume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("mount and relPath are required"))
 		return
 	}
-	dest, err := safeJoin(req.Mount, req.RelPath)
+	top, err := btrfs.TopPath(req.Mount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	dest, err := safeJoin(top, req.RelPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -230,7 +235,12 @@ func handleBtrfsCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dest, err := safeJoin(req.Mount, req.DestRelPath)
+	top, err := btrfs.TopPath(req.Mount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	dest, err := safeJoin(top, req.DestRelPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -264,9 +274,11 @@ func handleBtrfsDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+// Rename paths are relative to the top-level subvolume, like sv.path.
 type btrfsRenameRequest struct {
-	OldAbsPath string `json:"oldAbsPath"`
-	NewAbsPath string `json:"newAbsPath"`
+	Mount      string `json:"mount"`
+	OldRelPath string `json:"oldRelPath"`
+	NewRelPath string `json:"newRelPath"`
 }
 
 func handleBtrfsRename(w http.ResponseWriter, r *http.Request) {
@@ -275,11 +287,26 @@ func handleBtrfsRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.OldAbsPath == "" || req.NewAbsPath == "" {
-		writeError(w, http.StatusBadRequest, errors.New("oldAbsPath and newAbsPath are required"))
+	if req.Mount == "" || req.OldRelPath == "" || req.NewRelPath == "" {
+		writeError(w, http.StatusBadRequest, errors.New("mount, oldRelPath and newRelPath are required"))
 		return
 	}
-	if err := btrfs.RenameSubvolume(req.OldAbsPath, req.NewAbsPath); err != nil {
+	top, err := btrfs.TopPath(req.Mount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	oldPath, err := safeJoin(top, req.OldRelPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	newPath, err := safeJoin(top, req.NewRelPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := btrfs.RenameSubvolume(oldPath, newPath); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}

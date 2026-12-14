@@ -1,7 +1,7 @@
-build.sh
 snapmgr
 *.exe
 *.test
 *.tgz
 *.out
 *.env
+.DS_Store

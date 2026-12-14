@@ -1,24 +1,9 @@
 "use strict";
 
-(function initToken() {
-  const url = new URL(window.location.href);
-  const t = url.searchParams.get("token");
-  if (t) {
-    localStorage.setItem("snapmgr_token", t);
-    url.searchParams.delete("token");
-    window.history.replaceState({}, "", url.toString());
-  }
-})();
-
-function authHeaders() {
-  const t = localStorage.getItem("snapmgr_token");
-  return t ? { Authorization: "Bearer " + t } : {};
-}
-
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     ...opts,
-    headers: { "Content-Type": "application/json", ...authHeaders(), ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
   });
   let body = null;
   const text = await res.text();
@@ -201,12 +186,10 @@ function renderBtrfsSubvolumes(fs, subs) {
   const tbody = el("tbody");
 
   for (const sv of subs.sort((a, b) => a.path.localeCompare(b.path))) {
-    // If sv.absPath is missing, we fall back to constructing it from mountpoint + path
-    // This ensures the backend always receives a valid absolute path string.
-    const effectiveAbsPath = sv.absPath || (fs.mountpoint.replace(/\/+$/, "") + "/" + sv.path.replace(/^\/+/, ""));
+    const effectiveAbsPath = sv.absPath;
 
     tbody.appendChild(el("tr", {}, [
-      el("td", { class: "path" }, "/" + sv.path),
+      el("td", { class: "path", title: sv.visiblePath || "Not on any Unraid mount" }, "/" + sv.path),
                          el("td", {}, String(sv.id)),
                          el("td", {}, sv.isSnapshot
                          ? el("span", { class: "badge snapshot" }, "snapshot")
@@ -227,9 +210,9 @@ function renderBtrfsSubvolumes(fs, subs) {
                              } catch (err) { showError(content, err); }
                            } }, "Set default"),
                            el("button", { class: "btn small", onclick: () => openRenameDialog({
-                             kind: "btrfs", label: "/" + sv.path, oldValue: effectiveAbsPath,
-                             onConfirm: async (newAbsPath) => {
-                               await api("/api/btrfs/rename", { method: "POST", body: JSON.stringify({ oldAbsPath: effectiveAbsPath, newAbsPath }) });
+                             kind: "btrfs", label: "New path (from top level)", oldValue: sv.path,
+                             onConfirm: async (newRelPath) => {
+                               await api("/api/btrfs/rename", { method: "POST", body: JSON.stringify({ mount: fs.mountpoint, oldRelPath: sv.path, newRelPath }) });
                                selectBtrfsFilesystem(fs);
                              },
                            }) }, "Rename"),
@@ -255,8 +238,8 @@ function openBtrfsCreateSubvolumeDialog(fs) {
   body.innerHTML = "";
 
   const relInput = el("input", { type: "text", placeholder: "data/newvolume" });
-  body.appendChild(el("div", { class: "field" }, [el("label", {}, "Path (relative to mountpoint)"), relInput]));
-  body.appendChild(el("div", { class: "hint" }, `Will run: btrfs subvolume create ${fs.mountpoint}/<path>`));
+  body.appendChild(el("div", { class: "field" }, [el("label", {}, "Path (from top level)"), relInput]));
+  body.appendChild(el("div", { class: "hint" }, `Created at the top level of ${fs.mountpoint}'s filesystem`));
 
   dlg.showModal();
   const form = dlg.querySelector("form");
@@ -666,7 +649,7 @@ async function openPropertiesDialog({ kind, target, label }) {
     await api("/api/healthz");
     statusEl.textContent = "connected";
   } catch {
-    statusEl.textContent = "unauthorized \u2014 add ?token=... once to unlock";
+    statusEl.textContent = "not connected";
   }
   refreshSidebar();
 })();

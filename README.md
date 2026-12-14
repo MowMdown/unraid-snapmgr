@@ -49,50 +49,33 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o snapmgr .
 
 Then open `http://<host>:7890`.
 
-**This tool must run as root** (or with `CAP_SYS_ADMIN` and access to the
-`btrfs`/`zfs` binaries) because subvolume and snapshot management on
-Linux requires privileged operations.
+Must run as root: subvolume and snapshot management is privileged.
+There is **no login**: anyone who can reach the port can create and delete
+snapshots, so keep it on a trusted network.
 
-### Auth
+## Unraid plugin
 
-By default there is **no authentication** — anyone who can reach the port
-can create/delete snapshots. Set an access token before exposing this
-beyond localhost:
+Install from **Plugins > Install Plugin** with:
 
-```bash
-SNAPMGR_TOKEN=some-long-random-string ./snapmgr -addr 0.0.0.0:7890
+```
+https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg
 ```
 
-Then visit `http://<host>:7890/?token=some-long-random-string` once; the
-browser stores it and sends it as a Bearer token on every request after
-that.
+Then go to **Settings > Snapmgr**, set *Enable* to Yes, pick a port and
+hit Apply. *Open Snapmgr* opens the web UI. It starts with the array and
+stops when the array stops.
 
-## Running on Unraid
+Release a new version: commit, then `./build.sh` (needs `gh` logged in).
+`./build.sh --local` only builds the package.
 
-The simplest path is the **User Scripts** plugin or a tiny custom Docker
-image:
+## btrfs mounts
 
-```dockerfile
-FROM scratch
-COPY snapmgr /snapmgr
-ENTRYPOINT ["/snapmgr", "-addr", ":7890"]
-```
-
-Run the container with `--privileged` (or at minimum bind-mount `/proc`,
-the disks you want to manage, and give it access to the `btrfs`/`zfs`
-binaries from the host — easiest is `--privileged -v /:/host` and running
-`btrfs`/`zfs` against host-mounted paths, but the straightforward option
-is running the binary directly on the Unraid host via User Scripts /
-`go` array boot script rather than in a container, since Unraid's array
-disks are already mounted on the host with `btrfs`/`zfs` available).
-
-## Important assumption (btrfs)
-
-Each btrfs filesystem is expected to be mounted at its **top-level
-subvolume** (id 5) — i.e. the default whole-disk mount, not a mount
-pinned to a specific `subvol=`/`subvolid=`. This is how Unraid mounts
-btrfs array/pool disks by default. Under this assumption, subvolume
-paths reported by the API/UI are simply relative to the mountpoint.
+All btrfs operations run on the filesystem's top-level subvolume (id 5).
+Unraid mounts whole partitions, which already is id 5, so snapmgr just
+uses `/mnt/cache`, `/mnt/disk1`, etc. If a filesystem is only mounted on
+some other subvolume, snapmgr mounts its top level at
+`/run/snapmgr/<uuid>` and unmounts it when it stops. Subvolume paths in
+the UI and API are relative to the top level.
 
 ## API
 
@@ -103,7 +86,7 @@ All endpoints are under `/api`. A few examples:
 - `POST /api/btrfs/subvolumes` `{"mount","relPath"}` — create a plain subvolume
 - `DELETE /api/btrfs/subvolumes` `{"absPath"}`
 - `POST /api/btrfs/snapshots` `{"mount","sourceAbsPath","destRelPath","readOnly"}`
-- `POST /api/btrfs/rename` `{"oldAbsPath","newAbsPath"}`
+- `POST /api/btrfs/rename` `{"mount","oldRelPath","newRelPath"}`
 - `POST /api/btrfs/set-default` `{"mount","id"}`
 - `GET /api/btrfs/properties?path=/mnt/disk1/data`
 - `POST /api/btrfs/properties` `{"path","name","value"}`
@@ -122,7 +105,7 @@ All endpoints are under `/api`. A few examples:
 
 ## Notes / things to harden before exposing this widely
 
-- No rate limiting or CSRF protection beyond the bearer token.
+- No authentication, rate limiting or CSRF protection.
 - Recursive `zfs destroy` is intentionally **not** exposed (for either
   datasets or snapshots) to avoid wiping an entire tree from a single UI
   click. `zfs destroy` on a dataset with children/snapshots will simply

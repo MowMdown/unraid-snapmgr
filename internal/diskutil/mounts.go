@@ -15,6 +15,25 @@ type MountPoint struct {
 	Mountpoint string
 	FSType     string
 	Options    string
+	UUID       string // filesystem UUID; shared by every mount of one btrfs fs
+}
+
+// PrivateRoot is where snapmgr mounts btrfs top-level subvolumes it needs
+// but the host hasn't mounted. Mounts under it are never shown to users.
+const PrivateRoot = "/run/snapmgr"
+
+// IsPrivate reports whether m is one of snapmgr's own mounts.
+func (m MountPoint) IsPrivate() bool {
+	return strings.HasPrefix(m.Mountpoint, PrivateRoot+"/")
+}
+
+// FSKey identifies the filesystem behind a mount: its UUID, or the device
+// when findmnt didn't report one.
+func (m MountPoint) FSKey() string {
+	if m.UUID != "" {
+		return m.UUID
+	}
+	return m.Device
 }
 
 // HasOption reports whether the mount options contain the given key,
@@ -49,13 +68,14 @@ type findmntOutput struct {
 		Source  string `json:"source"`
 		FSType  string `json:"fstype"`
 		Options string `json:"options"`
+		UUID    string `json:"uuid"`
 	} `json:"filesystems"`
 }
 
 // readMounts parses findmnt output into a slice of MountPoint.
 // If fstype is provided (e.g., "btrfs" or "zfs"), it filters at the system level.
 func readMounts(fstype string) ([]MountPoint, error) {
-	args := []string{"--json"}
+	args := []string{"--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS,UUID"}
 	if fstype != "" {
 		args = append(args, "-t", fstype)
 	}
@@ -87,6 +107,7 @@ func readMounts(fstype string) ([]MountPoint, error) {
 			Mountpoint: fs.Target,
 			FSType:     fs.FSType,
 			Options:    fs.Options,
+			UUID:       fs.UUID,
 		})
 	}
 	return mounts, nil
@@ -98,16 +119,9 @@ func AllMounts() ([]MountPoint, error) {
 	return readMounts("")
 }
 
-// ListBtrfsRoots returns one MountPoint per distinct btrfs device, preferring
-// a mount that exposes the filesystem's top-level subvolume (id 5) when one
-// exists, since that lets every subvolume resolve to a real path. When no
-// such mount exists for a device (e.g. a root-on-btrfs layout where "/" is
-// mounted via subvol=@ rather than the top level), we still fall back to
-// whatever mount is available -- ListSubvolumes is responsible for working
-// out, per subvolume, whether it's actually reachable as a real path under
-// that mount (nested under it) or not (a sibling subvolume, e.g. @home or
-// @binpkgs when mounted as subvol=@), rather than this function silently
-// hiding the whole filesystem or producing bogus paths.
+// ListBtrfsRoots returns one user-visible mount per btrfs filesystem
+// (deduplicated by UUID), preferring a top-level (subvolid=5) mount when
+// the host has one. snapmgr's own private mounts are skipped.
 func ListBtrfsRoots() ([]MountPoint, error) {
 	all, err := readMounts("btrfs")
 	if err != nil {
@@ -116,13 +130,12 @@ func ListBtrfsRoots() ([]MountPoint, error) {
 
 	best := map[string]MountPoint{}
 	for _, m := range all {
-		existing, ok := best[m.Device]
-		if !ok {
-			best[m.Device] = m
+		if m.IsPrivate() {
 			continue
 		}
-		if m.HasOption("subvolid=5") && !existing.HasOption("subvolid=5") {
-			best[m.Device] = m
+		existing, ok := best[m.FSKey()]
+		if !ok || (m.OptionValue("subvolid") == "5" && existing.OptionValue("subvolid") != "5") {
+			best[m.FSKey()] = m
 		}
 	}
 
@@ -130,11 +143,8 @@ func ListBtrfsRoots() ([]MountPoint, error) {
 	for _, m := range best {
 		out = append(out, m)
 	}
-	// best is a map, and Go deliberately randomizes map iteration order on
-	// every range -- without sorting, the sidebar order would shuffle on
-	// every single refresh (e.g. every tab switch). Sort by device for a
-	// stable, predictable order.
-	sort.Slice(out, func(i, j int) bool { return out[i].Device < out[j].Device })
+	// Map order is random; sort for a stable sidebar.
+	sort.Slice(out, func(i, j int) bool { return out[i].Mountpoint < out[j].Mountpoint })
 	return out, nil
 }
 

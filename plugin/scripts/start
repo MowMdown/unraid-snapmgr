@@ -1,26 +1,14 @@
 #!/bin/bash
-# read our configuration
+# Apply settings: always stop, then start again if enabled.
 cfg="/boot/config/plugins/snapmgr/snapmgr.cfg"
 prog="/usr/local/emhttp/plugins/snapmgr/snapmgr"
 
-# source the config to get $SERVICE, $PORT, and $SNAPMGR_TOKEN
-if [ -f "$cfg" ]; then
-    source "$cfg"
-fi
+SERVICE="disable"
+PORT="7890"
+[ -f "$cfg" ] && source "$cfg"
 
-# Ensure we only start if SERVICE is set to "enable"
-if [ "$SERVICE" != "enable" ]; then
-    exit 0
-fi
+/usr/local/emhttp/plugins/snapmgr/scripts/stop
 
-# stop it if it's already running
-killall snapmgr > /dev/null 2>&1
+[ "$SERVICE" = "enable" ] || exit 0
 
-# Use the PORT from the config; default to 7890 if not set
-LISTEN_PORT=${PORT:-7890}
-
-# Run the app.
-# We export SNAPMGR_TOKEN so the Go process picks it up from the environment.
-# We use & to run it in the background.
-export SNAPMGR_TOKEN="$SNAPMGR_TOKEN"
-nohup "$prog" -addr=":$LISTEN_PORT" > /dev/null 2>&1 &
+nohup "$prog" -addr=":${PORT:-7890}" >>/var/log/snapmgr.log 2>&1 &
