@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14m">
-<!ENTITY md5       "72bfb975214c4055c1073adfe4f0444a">
+<!ENTITY version   "2026.12.14n">
+<!ENTITY md5       "49ff083e38dc6f3a99e1f42c09d697b1">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,9 +13,8 @@
 
 <CHANGES>
 ###&version;
-- Buddies tab: delete snapshots or whole backups at a buddy
-- Replication: send every kept snapshot, not just the newest
-- Buddies tab: browse what each buddy stores for you
+- btrfs: ask for received UUIDs (-R) so received copies are recognized
+- Send one snapshot by hand; Run now per job
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
