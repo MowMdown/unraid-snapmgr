@@ -39,3 +39,11 @@ func TestParseSubvolumeLine(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReceived(t *testing.T) {
+	line := "ID 278 gen 9 parent 266 top level 266 parent_uuid -                                    received_uuid 1d6d6f6a-0000-4000-8000-000000000001 uuid 2e4e808a-2d76-3046-a547-471237da84f9 path plexRAID/recon/test/autosnap_2026-12-14_14-42-12_hourly"
+	sv, err := parseSubvolumeLine(line)
+	if err != nil || !sv.Received || sv.IsSnapshot || sv.Path != "plexRAID/recon/test/autosnap_2026-12-14_14-42-12_hourly" {
+		t.Errorf("parse = %+v, %v", sv, err)
+	}
+}

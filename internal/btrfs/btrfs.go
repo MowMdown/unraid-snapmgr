@@ -203,7 +203,7 @@ func ListSubvolumes(mountpoint string) ([]Subvolume, error) {
 		return nil, err
 	}
 	// Paths from `subvolume list` are relative to id 5 when run on it.
-	out, err := runBtrfs("subvolume", "list", "-p", "-q", "-u", top)
+	out, err := runBtrfs("subvolume", "list", "-p", "-q", "-u", "-R", top) // -R: received_uuid
 	if err != nil {
 		return nil, err
 	}
