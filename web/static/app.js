@@ -731,7 +731,6 @@ function renderZfsDatasets(pool) {
   const open = treeState("zfs:" + pool.name);
   const tbody = el("tbody");
   const datasets = [...state.zfs.datasets].sort((a, b) => a.name.localeCompare(b.name));
-  const childrenOf = (name) => datasets.filter((d) => d.name.startsWith(name + "/") && !d.name.slice(name.length + 1).includes("/"));
 
   const dsActions = (ds) => el("div", { class: "row-actions" }, [
     el("button", { class: "btn small primary", onclick: () => openZfsSnapshotDialog(ds) }, "Snapshot"),
@@ -787,23 +786,23 @@ function renderZfsDatasets(pool) {
     } }, "Delete"),
   ]);
 
-  // Snapshots load when their group is first opened.
-  // Snapshots load the first time their group is opened; the rows are
-  // then added under the group row in place.
-  const snapGroup = (ds, depth, parent) => {
-    const key = "s:" + ds.name;
-    const label = (snaps) => (snaps ? `${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}` : "snapshots");
-    const nameText = document.createTextNode(label(state.zfs.snaps.get(ds.name)));
-    const addRows = (group, snaps) => {
-      let after = group;
-      const add = (row) => { after.after(row); after = row; };
-      if (!snaps.length) add(treeRow({ parent: group, depth: depth + 1, name: "none yet", muted: true, cells: ["", "", ""] }));
-      for (const sn of snaps) {
-        add(treeRow({ parent: group, depth: depth + 1, name: "@" + sn.snap, title: sn.name,
-          cells: [formatBytes(sn.used), formatBytes(sn.refer), formatDate(sn.creation)], actions: snapActions(ds, sn) }));
-      }
-    };
-    const group = treeRow({ parent, depth, name: nameText, muted: true, expandable: true, isOpen: open.get(key, false),
+  // Each dataset is its own top-level row (cache, cache/data, ...).
+  // Opening it shows its snapshots, loaded the first time.
+  const addSnapRows = (row, ds) => {
+    const snaps = state.zfs.snaps.get(ds.name);
+    let after = row;
+    const add = (r) => { after.after(r); after = r; };
+    if (!snaps.length) add(treeRow({ parent: row, depth: 1, name: "no snapshots", muted: true, cells: ["", "", ""] }));
+    for (const sn of snaps) {
+      add(treeRow({ parent: row, depth: 1, name: "@" + sn.snap, title: sn.name,
+        cells: [formatBytes(sn.used), formatBytes(sn.refer), formatDate(sn.creation)], actions: snapActions(ds, sn) }));
+    }
+  };
+  for (const ds of datasets) {
+    const key = "d:" + ds.name;
+    const tr = treeRow({
+      parent: null, depth: 0, name: ds.name, title: ds.mountpoint,
+      expandable: true, isOpen: open.get(key, false),
       onToggle: async (row) => {
         const opening = !row._open;
         if (opening && !state.zfs.snaps.has(ds.name)) {
@@ -813,39 +812,23 @@ function renderZfsDatasets(pool) {
           } catch (err) { showError(content, err); return; }
         }
         if (opening && !row._kids.length) {
-          nameText.textContent = label(state.zfs.snaps.get(ds.name));
           row._open = true; // so the new rows are built visible
-          addRows(row, state.zfs.snaps.get(ds.name));
+          addSnapRows(row, ds);
         }
         open.set(key, opening);
         setTreeOpen(row, opening);
       },
-      cells: ["", "", ""] });
-    tbody.appendChild(group);
-    const snaps = state.zfs.snaps.get(ds.name);
-    if (snaps) addRows(group, snaps);
-    else if (group._open) {
-      // Open but not loaded (e.g. after a delete): load it now.
-      setTreeOpen(group, false);
-      group.querySelector(".fold").click();
-    }
-  };
-
-  const walk = (ds, depth, parent) => {
-    const key = "n:" + ds.name;
-    const tr = treeRow({
-      parent, depth, name: depth === 0 ? ds.name : ds.name.split("/").pop(), title: ds.mountpoint,
-      expandable: true, isOpen: open.get(key, false),
-      onToggle: (row) => { open.flip(key, false); setTreeOpen(row, !row._open); },
       cells: [formatBytes(ds.used), formatBytes(ds.refer), el("span", { class: "path" }, ds.mountpoint)],
       actions: dsActions(ds),
     });
     tbody.appendChild(tr);
-    for (const child of childrenOf(ds.name)) walk(child, depth + 1, tr);
-    snapGroup(ds, depth + 1, tr);
-  };
-  const top = datasets.filter((d) => !d.name.includes("/") || !datasets.some((p) => d.name.startsWith(p.name + "/")));
-  for (const ds of top) walk(ds, 0, null);
+    if (state.zfs.snaps.has(ds.name)) addSnapRows(tr, ds);
+    else if (tr._open) {
+      // Open but not loaded yet: load it now.
+      setTreeOpen(tr, false);
+      tr.querySelector(".fold").click();
+    }
+  }
 
   content.appendChild(el("table", { class: "tree" }, [
     el("thead", {}, el("tr", {}, ["Dataset", "Used", "Referenced", "Mountpoint / created", ""].map((h) => el("th", {}, h)))),
