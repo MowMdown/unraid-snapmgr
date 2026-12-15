@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Plugin>
+  <Name>snapmgr</Name>
+  <PluginURL>https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg</PluginURL>
+  <PluginAuthor>mowmdown</PluginAuthor>
+  <Support>https://github.com/mowmdown/unraid-snapmgr/issues</Support>
+  <Project>https://github.com/mowmdown/unraid-snapmgr</Project>
+  <ReadMe>https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/README.md</ReadMe>
+  <Icon>https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/icon.png</Icon>
+  <Overview>Manage btrfs subvolumes and zfs datasets and their snapshots: create, rename, delete and edit properties. Take snapshots on a schedule with retention, and back them up to another Unraid server running snapmgr (buddy backups by zfs send, btrfs send or rsync). Restores bring a copy back next to the original and never overwrite live data.</Overview>
+  <Category>Backup: Tools:Utilities</Category>
+  <MinVer>6.12.0</MinVer>
+  <License>MIT</License>
+</Plugin>

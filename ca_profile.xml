@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>Unraid plugins for btrfs and zfs snapshots. snapmgr manages subvolumes, datasets and snapshots, with scheduled snapshots and buddy backups between servers. For help or bugs, open an issue on GitHub.</Profile>
+  <Icon>https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/icon.png</Icon>
+  <Forum>https://github.com/mowmdown/unraid-snapmgr/issues</Forum>
+  <WebPage>https://github.com/mowmdown/unraid-snapmgr</WebPage>
+</CommunityApplications>
