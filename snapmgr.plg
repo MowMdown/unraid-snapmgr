@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "snapmgr">
 <!ENTITY author    "mowmdown">
-<!ENTITY version   "2026.12.14a">
-<!ENTITY md5       "81aceaf6d3eaa4d17ace917e0390755b">
+<!ENTITY version   "2026.12.14b">
+<!ENTITY md5       "ef2eadf52c69bc5f9fe6aa1a1e997117">
 <!ENTITY launch    "Settings/snapmgr">
 <!ENTITY gitURL    "https://github.com/mowmdown/unraid-snapmgr">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/mowmdown/unraid-snapmgr/main/snapmgr.plg">
@@ -13,7 +13,8 @@
 
 <CHANGES>
 ###&version;
-- Remove btrfs Set default; camera icon on the Unraid page
+- Add Community Applications profile, template and icon
+- Fix rsync restores from a buddy: give the sender its stdin
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
