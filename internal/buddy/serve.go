@@ -300,7 +300,7 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 	}
 	for _, o := range args[2 : len(args)-2] {
 		if o == "--sender" {
-			return serveRsyncSend(s, b, args, stdout)
+			return serveRsyncSend(s, b, args, stdin, stdout)
 		}
 	}
 	// Last arg: snapmgr/<store>/<name>/<snap>
@@ -349,7 +349,7 @@ func serveRsync(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.W
 // serveRsyncSend sends one stored snapshot's files back (a restore):
 // `rsync --server --sender <opts> . snapmgr/<store>/<name>/<snap>/`.
 // Read-only: only plain copy options are allowed.
-func serveRsyncSend(s Settings, b Buddy, args []string, stdout io.Writer) error {
+func serveRsyncSend(s Settings, b Buddy, args []string, stdin io.Reader, stdout io.Writer) error {
 	p := strings.Split(strings.TrimSuffix(args[len(args)-1], "/"), "/")
 	if len(p) < 4 || p[0] != "snapmgr" || !SnapNameRe.MatchString(p[len(p)-1]) {
 		return errors.New("bad rsync source")
@@ -376,7 +376,8 @@ func serveRsyncSend(s Settings, b Buddy, args []string, stdout io.Writer) error 
 		return fmt.Errorf("no snapshot %s of %s here", p[len(p)-1], rname)
 	}
 	cmd := exec.Command("rsync", append(append([]string{"--server"}, opts...), ".", src+"/")...)
-	cmd.Stdout, cmd.Stderr = stdout, os.Stderr
+	// The sender reads the receiver's file requests on stdin.
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, os.Stderr
 	return cmd.Run()
 }
 
